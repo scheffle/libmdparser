@@ -48,7 +48,7 @@ if(LIBMDPARSER_UNITTESTING)
 		set(mdparser_coverage_args
 			$<TARGET_FILE:mdparser_unittests>
 			-instr-profile=${mdparser_coverage_profdata}
-			"${CMAKE_SOURCE_DIR}/source/libmdparser"
+			"${CMAKE_SOURCE_DIR}/source/"
 		)
 		add_custom_target(mdparser_coverage
 			COMMAND ${CMAKE_COMMAND} -E rm -rf "${mdparser_coverage_dir}"
