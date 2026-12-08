@@ -340,8 +340,7 @@ bool isAutolinkEmail (std::string_view content)
 
 //------------------------------------------------------------------------
 // Parse inline text into vector<Inline>
-std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
-									  std::size_t end)
+std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start, std::size_t end)
 {
 	std::vector<Inline> result;
 	std::size_t pos = start;
@@ -466,8 +465,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 						continue;
 					}
 					flushText (pos);
-					result.push_back (
-						Emphasis {parseInlineRange (text, innerStart, searchPos)});
+					result.push_back (Emphasis {parseInlineRange (text, innerStart, searchPos)});
 					pos = searchPos + 1;
 					textStart = pos;
 					continue;
@@ -544,8 +542,8 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 			{
 				auto urlStart = closeBracket + 2;
 				auto closeParen = findWithin (text, ')', urlStart, end);
-				if (closeParen != std::string_view::npos && text.sameLine (altStart, closeBracket) &&
-					text.sameLine (urlStart, closeParen))
+				if (closeParen != std::string_view::npos &&
+					text.sameLine (altStart, closeBracket) && text.sameLine (urlStart, closeParen))
 				{
 					auto alt = text.lineSlice (altStart, closeBracket);
 					auto url = text.lineSlice (urlStart, closeParen);
@@ -786,8 +784,7 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 
 		// Check for task list item: exactly "[ ]", "[x]" or "[X]" followed by content.
 		if (content.size () >= 3 && content[0] == '[' &&
-			(content[1] == ' ' || content[1] == 'x' || content[1] == 'X') &&
-			content[2] == ']')
+			(content[1] == ' ' || content[1] == 'x' || content[1] == 'X') && content[2] == ']')
 		{
 			item.isTask = true;
 			item.checked = (content[1] == 'x' || content[1] == 'X');
@@ -916,8 +913,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 				}
 
 				// A blank line only continues the quote when another quote line follows.
-				if (isBlank (lines[i]) && i + 1 < lines.size () &&
-					isQuoteLine (lines[i + 1]))
+				if (isBlank (lines[i]) && i + 1 < lines.size () && isQuoteLine (lines[i + 1]))
 				{
 					++i;
 					continue;
