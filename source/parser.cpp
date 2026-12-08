@@ -1,0 +1,1161 @@
+#include "mdparser/mdparser.h"
+#include <algorithm>
+#include <cctype>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+//------------------------------------------------------------------------
+namespace Markdown {
+
+//------------------------------------------------------------------------
+namespace {
+
+//------------------------------------------------------------------------
+// Helper functions
+bool isWhitespace (char c) { return c == ' ' || c == '\t'; }
+
+std::string_view trim (std::string_view str)
+{
+	auto start = str.find_first_not_of (" \t\n\r");
+	if (start == std::string_view::npos)
+		return {};
+	auto end = str.find_last_not_of (" \t\n\r");
+	return str.substr (start, end - start + 1);
+}
+
+std::vector<std::string_view> splitLines (std::string_view source)
+{
+	std::vector<std::string_view> lines;
+
+	std::size_t start = 0;
+	while (start < source.size ())
+	{
+		std::size_t end = source.find ('\n', start);
+		if (end == std::string_view::npos)
+			end = source.size ();
+
+		auto line = source.substr (start, end - start);
+		if (!line.empty () && line.back () == '\r')
+			line.remove_suffix (1);
+		lines.push_back (line);
+
+		if (end == source.size ())
+			break;
+		start = end + 1;
+	}
+
+	return lines;
+}
+
+//------------------------------------------------------------------------
+// Presents several source-line views as one logical inline text. Line
+// boundaries are virtual '\n' characters between the line views.
+class InlineText
+{
+public:
+	explicit InlineText (const std::vector<std::string_view>& lines) : lines (lines)
+	{
+		starts.reserve (lines.size ());
+		std::size_t offset = 0;
+		for (std::size_t i = 0; i < lines.size (); ++i)
+		{
+			starts.push_back (offset);
+			offset += lines[i].size ();
+			if (i + 1 < lines.size ())
+				++offset;
+		}
+		totalSize = offset;
+	}
+
+	std::size_t size () const { return totalSize; }
+
+	char operator[] (std::size_t pos) const
+	{
+		auto line = lineIndex (pos);
+		auto localPos = pos - starts[line];
+		if (localPos < lines[line].size ())
+			return lines[line][localPos];
+		return '\n';
+	}
+
+	std::size_t find (char c, std::size_t start) const
+	{
+		if (start >= totalSize)
+			return std::string_view::npos;
+
+		auto line = lineIndex (start);
+		auto localStart = start - starts[line];
+
+		while (line < lines.size ())
+		{
+			if (localStart < lines[line].size ())
+			{
+				auto found = lines[line].find (c, localStart);
+				if (found != std::string_view::npos)
+					return starts[line] + found;
+			}
+			else if (c == '\n')
+			{
+				return start;
+			}
+
+			if (line + 1 >= lines.size ())
+				break;
+
+			auto newlinePos = starts[line] + lines[line].size ();
+			if (c == '\n' && newlinePos >= start)
+				return newlinePos;
+
+			++line;
+			localStart = 0;
+		}
+
+		return std::string_view::npos;
+	}
+
+	bool sameLine (std::size_t start, std::size_t end) const
+	{
+		return lineIndex (start) == lineIndex (end);
+	}
+
+	std::string_view lineSlice (std::size_t start, std::size_t end) const
+	{
+		auto line = lineIndex (start);
+		auto localStart = start - starts[line];
+		auto localEnd = end - starts[line];
+		return lines[line].substr (localStart, localEnd - localStart);
+	}
+
+	std::vector<std::string_view> fragments (std::size_t start, std::size_t end) const
+	{
+		std::vector<std::string_view> result;
+		if (start >= end || lines.empty ())
+			return result;
+
+		auto startLine = lineIndex (start);
+		auto endLine = lineIndex (end);
+		for (auto line = startLine; line <= endLine; ++line)
+		{
+			auto localStart = line == startLine ? start - starts[line] : 0;
+			auto localEnd = line == endLine ? end - starts[line] : lines[line].size ();
+			if (localStart > lines[line].size ())
+				localStart = lines[line].size ();
+			if (localEnd > lines[line].size ())
+				localEnd = lines[line].size ();
+			if (localEnd < localStart)
+				localEnd = localStart;
+			result.push_back (lines[line].substr (localStart, localEnd - localStart));
+		}
+
+		return result;
+	}
+
+private:
+	std::size_t lineIndex (std::size_t pos) const
+	{
+		auto it = std::upper_bound (starts.begin (), starts.end (), pos);
+		return static_cast<std::size_t> (it - starts.begin () - 1);
+	}
+
+	const std::vector<std::string_view>& lines;
+	std::vector<std::size_t> starts;
+	std::size_t totalSize = 0;
+};
+
+//------------------------------------------------------------------------
+void appendText (std::vector<Inline>& result, const InlineText& text, std::size_t start,
+				 std::size_t end)
+{
+	auto fragments = text.fragments (start, end);
+	for (std::size_t i = 0; i < fragments.size (); ++i)
+	{
+		if (i > 0)
+			result.push_back (LineBreak {});
+		if (!fragments[i].empty ())
+			result.push_back (Text {fragments[i]});
+	}
+}
+
+//------------------------------------------------------------------------
+// Check if a line is a thematic break (horizontal rule)
+bool isThematicBreak (std::string_view line)
+{
+	auto trimmed = trim (line);
+	if (trimmed.size () < 3)
+		return false;
+
+	char marker = trimmed[0];
+	if (marker != '*' && marker != '-' && marker != '_')
+		return false;
+
+	for (std::size_t i = 1; i < trimmed.size (); ++i)
+	{
+		if (trimmed[i] != marker && !isWhitespace (trimmed[i]))
+			return false;
+	}
+
+	// Count actual marker characters
+	std::size_t count = 0;
+	for (char c : trimmed)
+	{
+		if (c == marker)
+			++count;
+	}
+	return count >= 3;
+}
+
+//------------------------------------------------------------------------
+// Check if a line is a heading, returns level if so
+std::optional<int32_t> isHeading (std::string_view line)
+{
+	auto trimmed = trim (line);
+	if (trimmed.empty () || trimmed[0] != '#')
+		return std::nullopt;
+
+	int32_t level = 0;
+	for (char c : trimmed)
+	{
+		if (c == '#')
+			++level;
+		else
+			break;
+	}
+
+	if (level > 6)
+		return std::nullopt;
+
+	// Must be followed by space or end
+	if (static_cast<std::size_t> (level) >= trimmed.size ())
+		return std::nullopt;
+	if (!isWhitespace (trimmed[static_cast<std::size_t> (level)]))
+		return std::nullopt;
+
+	return level;
+}
+
+//------------------------------------------------------------------------
+// Check if a line starts a list item
+// Returns position after the list marker, or -1 if not a list item
+int32_t findListMarker (std::string_view line)
+{
+	auto trimmed = trim (line);
+	if (trimmed.empty ())
+		return -1;
+
+	// Unordered: -, +, * followed by space
+	if ((trimmed[0] == '-' || trimmed[0] == '+' || trimmed[0] == '*') && trimmed.size () > 1 &&
+		isWhitespace (trimmed[1]))
+	{
+		return 2;
+	}
+
+	// Ordered: digits followed by . or ) and space
+	std::size_t pos = 0;
+	while (pos < trimmed.size () && std::isdigit (static_cast<unsigned char> (trimmed[pos])))
+		++pos;
+
+	if (pos > 0 && pos < trimmed.size () && (trimmed[pos] == '.' || trimmed[pos] == ')') &&
+		pos + 1 < trimmed.size () && isWhitespace (trimmed[pos + 1]))
+	{
+		return static_cast<int32_t> (pos + 2);
+	}
+
+	return -1;
+}
+
+//------------------------------------------------------------------------
+std::size_t findWithin (const InlineText& text, char c, std::size_t start, std::size_t end)
+{
+	auto found = text.find (c, start);
+	return found < end ? found : std::string_view::npos;
+}
+
+//------------------------------------------------------------------------
+bool hasInvalidAutolinkChar (std::string_view text)
+{
+	for (char c : text)
+	{
+		if (isWhitespace (c) || c == '<' || c == '>')
+			return true;
+	}
+	return false;
+}
+
+//------------------------------------------------------------------------
+// URI autolink: a letter-led scheme of 2 to 32 characters, ':', then a non-empty body.
+bool isAutolinkUri (std::string_view content)
+{
+	auto colon = content.find (':');
+	if (colon == std::string_view::npos)
+		return false;
+
+	auto scheme = content.substr (0, colon);
+	if (scheme.size () < 2 || scheme.size () > 32)
+		return false;
+	if (!std::isalpha (static_cast<unsigned char> (scheme[0])))
+		return false;
+	for (char c : scheme.substr (1))
+	{
+		if (!std::isalnum (static_cast<unsigned char> (c)) && c != '+' && c != '-' && c != '.')
+			return false;
+	}
+
+	auto body = content.substr (colon + 1);
+	return !body.empty () && !hasInvalidAutolinkChar (body);
+}
+
+//------------------------------------------------------------------------
+// Email autolink: local part, '@', and a dotted domain with non-empty labels.
+bool isAutolinkEmail (std::string_view content)
+{
+	if (content.empty () || hasInvalidAutolinkChar (content))
+		return false;
+
+	auto at = content.find ('@');
+	if (at == std::string_view::npos || at == 0 || at + 1 >= content.size ())
+		return false;
+	if (content.find ('@', at + 1) != std::string_view::npos)
+		return false;
+
+	auto domain = content.substr (at + 1);
+	if (domain.find ('.') == std::string_view::npos)
+		return false;
+	if (domain.front () == '.' || domain.back () == '.')
+		return false;
+	return domain.find ("..") == std::string_view::npos;
+}
+
+//------------------------------------------------------------------------
+// Parse inline text into vector<Inline>
+std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
+									  std::size_t end)
+{
+	std::vector<Inline> result;
+	std::size_t pos = start;
+	std::size_t textStart = start;
+
+	auto flushText = [&] (std::size_t flushEnd) {
+		appendText (result, text, textStart, flushEnd);
+		textStart = flushEnd;
+	};
+
+	while (pos < end)
+	{
+		// Code spans (backticks)
+		if (text[pos] == '`')
+		{
+			auto ticksStart = pos;
+			std::size_t ticks = 0;
+			while (pos < end && text[pos] == '`')
+			{
+				++pos;
+				++ticks;
+			}
+
+			auto contentStart = pos;
+			auto closePos = pos;
+			bool found = false;
+			while (closePos < end)
+			{
+				if (text[closePos] == '`')
+				{
+					std::size_t count = 0;
+					auto tmp = closePos;
+					while (tmp < end && text[tmp] == '`')
+					{
+						++tmp;
+						++count;
+					}
+					if (count == ticks)
+					{
+						found = true;
+						break;
+					}
+					closePos = tmp;
+				}
+				else
+				{
+					++closePos;
+				}
+			}
+
+			if (!found)
+			{
+				flushText (ticksStart);
+				continue;
+			}
+
+			flushText (ticksStart);
+			result.push_back (CodeSpan {text.fragments (contentStart, closePos)});
+			pos = closePos + ticks;
+			textStart = pos;
+			continue;
+		}
+
+		// Emphasis markers
+		if (text[pos] == '*' || text[pos] == '_' || text[pos] == '~')
+		{
+			char marker = text[pos];
+			bool isDouble = (pos + 1 < end && text[pos + 1] == marker);
+
+			if (isDouble)
+			{
+				// Strong emphasis or strikethrough
+				auto innerStart = pos + 2;
+				auto searchPos = innerStart;
+				bool found = false;
+				while (searchPos < end)
+				{
+					if (text[searchPos] == marker && searchPos + 1 < end &&
+						text[searchPos + 1] == marker)
+					{
+						found = true;
+						break;
+					}
+					++searchPos;
+				}
+
+				if (found)
+				{
+					flushText (pos);
+					auto inner = parseInlineRange (text, innerStart, searchPos);
+					if (marker == '~')
+						result.push_back (Strikethrough {std::move (inner)});
+					else
+						result.push_back (StrongEmphasis {std::move (inner)});
+					pos = searchPos + 2;
+					textStart = pos;
+					continue;
+				}
+			}
+
+			// Single emphasis
+			{
+				auto innerStart = pos + 1;
+				auto searchPos = innerStart;
+				bool found = false;
+				while (searchPos < end)
+				{
+					if (text[searchPos] == marker && searchPos > pos + 1)
+					{
+						found = true;
+						break;
+					}
+					++searchPos;
+				}
+
+				if (found)
+				{
+					if (marker == '~')
+					{
+						// Single tilde is just text
+						++pos;
+						continue;
+					}
+					flushText (pos);
+					result.push_back (
+						Emphasis {parseInlineRange (text, innerStart, searchPos)});
+					pos = searchPos + 1;
+					textStart = pos;
+					continue;
+				}
+			}
+
+			// Not emphasis, treat as text
+			++pos;
+			continue;
+		}
+
+		// Autolinks <destination>
+		if (text[pos] == '<')
+		{
+			auto close = findWithin (text, '>', pos + 1, end);
+			if (close != std::string_view::npos && text.sameLine (pos, close))
+			{
+				auto content = text.lineSlice (pos + 1, close);
+				bool isEmail = false;
+				bool valid = isAutolinkUri (content);
+				if (!valid)
+				{
+					isEmail = isAutolinkEmail (content);
+					valid = isEmail;
+				}
+
+				if (valid)
+				{
+					flushText (pos);
+					result.push_back (Autolink {content, content, isEmail});
+					pos = close + 1;
+					textStart = pos;
+					continue;
+				}
+			}
+			// Not a valid autolink
+			++pos;
+			continue;
+		}
+
+		// Links [text](url)
+		if (text[pos] == '[')
+		{
+			auto linkTextStart = pos + 1;
+			auto closeBracket = findWithin (text, ']', linkTextStart, end);
+			if (closeBracket != std::string_view::npos && closeBracket + 1 < end &&
+				text[closeBracket + 1] == '(')
+			{
+				auto urlStart = closeBracket + 2;
+				auto closeParen = findWithin (text, ')', urlStart, end);
+				if (closeParen != std::string_view::npos && text.sameLine (urlStart, closeParen))
+				{
+					auto linkText = parseInlineRange (text, linkTextStart, closeBracket);
+					auto url = text.lineSlice (urlStart, closeParen);
+					flushText (pos);
+					result.push_back (Link {url, std::move (linkText)});
+					pos = closeParen + 1;
+					textStart = pos;
+					continue;
+				}
+			}
+			// Not a valid link
+			++pos;
+			continue;
+		}
+
+		// Images ![alt](url)
+		if (text[pos] == '!' && pos + 1 < end && text[pos + 1] == '[')
+		{
+			auto altStart = pos + 2;
+			auto closeBracket = findWithin (text, ']', altStart, end);
+			if (closeBracket != std::string_view::npos && closeBracket + 1 < end &&
+				text[closeBracket + 1] == '(')
+			{
+				auto urlStart = closeBracket + 2;
+				auto closeParen = findWithin (text, ')', urlStart, end);
+				if (closeParen != std::string_view::npos && text.sameLine (altStart, closeBracket) &&
+					text.sameLine (urlStart, closeParen))
+				{
+					auto alt = text.lineSlice (altStart, closeBracket);
+					auto url = text.lineSlice (urlStart, closeParen);
+					flushText (pos);
+					result.push_back (Image {url, alt});
+					pos = closeParen + 1;
+					textStart = pos;
+					continue;
+				}
+			}
+			// Not a valid image
+			++pos;
+			continue;
+		}
+
+		// Regular text
+		++pos;
+	}
+
+	flushText (end);
+	return result;
+}
+
+//------------------------------------------------------------------------
+std::vector<Inline> parseInline (const std::vector<std::string_view>& lines)
+{
+	InlineText text (lines);
+	return parseInlineRange (text, 0, text.size ());
+}
+
+//------------------------------------------------------------------------
+std::vector<Inline> parseInline (std::string_view line)
+{
+	std::vector<std::string_view> lines {line};
+	return parseInline (lines);
+}
+
+//------------------------------------------------------------------------
+// Check if a line is a table row (contains |)
+bool isTableRow (std::string_view line) { return line.find ('|') != std::string_view::npos; }
+
+//------------------------------------------------------------------------
+// Check if a line is a table separator (e.g., ---|---)
+bool isTableSeparator (std::string_view line)
+{
+	auto trimmed = trim (line);
+	if (trimmed.find ('|') == std::string_view::npos &&
+		trimmed.find ('-') == std::string_view::npos)
+		return false;
+
+	// Replace dashes and pipes with spaces, check if only spaces remain
+	for (char c : trimmed)
+	{
+		if (c != '-' && c != '|' && c != ':' && !isWhitespace (c))
+			return false;
+	}
+
+	// Must have at least one dash
+	for (char c : trimmed)
+	{
+		if (c == '-')
+			return true;
+	}
+	return false;
+}
+
+//------------------------------------------------------------------------
+// Split a table row into cells
+std::vector<std::string_view> splitTableRow (std::string_view line)
+{
+	auto trimmed = trim (line);
+	// Remove leading and trailing pipes
+	if (!trimmed.empty () && trimmed.front () == '|')
+		trimmed.remove_prefix (1);
+	if (!trimmed.empty () && trimmed.back () == '|')
+		trimmed.remove_suffix (1);
+
+	std::vector<std::string_view> cells;
+	if (trimmed.empty ())
+		return cells;
+
+	std::size_t start = 0;
+	while (true)
+	{
+		std::size_t end = trimmed.find ('|', start);
+		if (end == std::string_view::npos)
+		{
+			cells.push_back (trim (trimmed.substr (start)));
+			break;
+		}
+		cells.push_back (trim (trimmed.substr (start, end - start)));
+		start = end + 1;
+	}
+	return cells;
+}
+
+//------------------------------------------------------------------------
+// Parse table starting at line index i, returns number of lines consumed
+std::optional<std::size_t> parseTable (const std::vector<std::string_view>& lines, std::size_t i,
+									   std::vector<Block>& blocks)
+{
+	// Line i is header, line i+1 is separator, line i+2+ are rows
+	std::size_t j = i + 2;
+
+	Table table;
+
+	// Parse header
+	std::vector<std::string_view> headerCells = splitTableRow (lines[i]);
+	for (auto cell : headerCells)
+	{
+		table.headers.push_back (cell);
+	}
+
+	// Parse rows
+	while (j < lines.size () && isTableRow (lines[j]) && !isTableSeparator (lines[j]) &&
+		   !lines[j].empty ())
+	{
+		std::vector<std::string_view> cells = splitTableRow (lines[j]);
+		std::vector<Inline> row;
+		for (auto cell : cells)
+		{
+			auto inlines = parseInline (cell);
+			row.insert (row.end (), inlines.begin (), inlines.end ());
+		}
+		table.rows.push_back (std::move (row));
+		++j;
+	}
+
+	blocks.push_back (std::move (table));
+	return j - i;
+}
+
+//------------------------------------------------------------------------
+void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>& blocks);
+
+//------------------------------------------------------------------------
+// Parse blockquote lines
+std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, std::size_t start,
+									std::size_t end)
+{
+	// Collect blockquote content
+	std::vector<std::string_view> content;
+	for (std::size_t i = start; i < end; ++i)
+	{
+		auto line = lines[i];
+		auto trimmed = trim (line);
+		if (!trimmed.empty () && trimmed[0] == '>')
+		{
+			auto inner = trimmed.substr (1);
+			// Remove one leading space if present
+			if (!inner.empty () && inner[0] == ' ')
+				inner.remove_prefix (1);
+			content.push_back (inner);
+		}
+		else if (trimmed.empty ())
+		{
+			content.push_back ({});
+		}
+	}
+
+	// Parse the content as blocks
+	std::vector<Block> blocks;
+	parseBlocks (content, blocks);
+	return blocks;
+}
+
+//------------------------------------------------------------------------
+// Parse list starting at line index i
+std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines, std::size_t i,
+									  std::vector<Block>& blocks)
+{
+	int32_t firstMarker = findListMarker (lines[i]);
+	if (firstMarker < 0)
+		return std::nullopt;
+
+	// Determine if ordered or unordered
+	auto firstTrimmed = trim (lines[i]);
+	bool ordered = false;
+	if (!firstTrimmed.empty ())
+	{
+		// Check if starts with digit
+		if (std::isdigit (static_cast<unsigned char> (firstTrimmed[0])))
+			ordered = true;
+	}
+
+	List list;
+	list.ordered = ordered;
+
+	// Get start number for ordered lists
+	if (ordered)
+	{
+		int32_t start = 0;
+		for (char c : firstTrimmed)
+		{
+			if (std::isdigit (static_cast<unsigned char> (c)))
+				start = start * 10 + (c - '0');
+			else
+				break;
+		}
+		list.start = start;
+	}
+	else
+	{
+		list.start = 1;
+	}
+
+	std::size_t j = i;
+	while (j < lines.size ())
+	{
+		if (findListMarker (lines[j]) < 0)
+			break;
+
+		// Extract content after the marker
+		auto trimmed = trim (lines[j]);
+		std::size_t contentStart = 0;
+		if (!ordered)
+		{
+			// Skip marker and space
+			if (trimmed.size () >= 2)
+				contentStart = 2;
+		}
+		else
+		{
+			// Skip digits and . or )
+			while (contentStart < trimmed.size () &&
+				   (std::isdigit (static_cast<unsigned char> (trimmed[contentStart])) ||
+					trimmed[contentStart] == '.' || trimmed[contentStart] == ')'))
+			{
+				++contentStart;
+			}
+			// Skip space
+			if (contentStart < trimmed.size () && isWhitespace (trimmed[contentStart]))
+				++contentStart;
+		}
+
+		auto content = trimmed.substr (contentStart);
+
+		ListItem item;
+		item.isTask = false;
+		item.checked = false;
+
+		// Check for task list item: [ ] or [x]
+		if (!content.empty () && content[0] == '[')
+		{
+			std::size_t close = content.find (']');
+			if (close != std::string_view::npos && close >= 1)
+			{
+				char mark = content[1];
+				item.isTask = true;
+				item.checked = (mark == 'x' || mark == 'X');
+				content = trim (content.substr (close + 1));
+			}
+		}
+
+		// Parse content as inline
+		Paragraph para;
+		para.children = parseInline (content);
+		item.children.push_back (std::move (para));
+
+		list.items.push_back (std::move (item));
+		++j;
+	}
+
+	blocks.push_back (std::move (list));
+	return j - i;
+}
+
+//------------------------------------------------------------------------
+// Parse code block (fenced with ``` or ~~~)
+std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& lines,
+										   std::size_t i, std::vector<Block>& blocks)
+{
+	auto trimmed = trim (lines[i]);
+	if (trimmed.size () < 3)
+		return std::nullopt;
+
+	char fence = trimmed[0];
+	if (fence != '`' && fence != '~')
+		return std::nullopt;
+
+	// Count fence length
+	std::size_t fenceLen = 0;
+	while (fenceLen < trimmed.size () && trimmed[fenceLen] == fence)
+		++fenceLen;
+
+	if (fenceLen < 3)
+		return std::nullopt;
+
+	// Language after fence
+	auto language = trim (trimmed.substr (fenceLen));
+
+	// Collect code content
+	std::vector<std::string_view> codeLines;
+	std::size_t j = i + 1;
+	while (j < lines.size ())
+	{
+		auto line = lines[j];
+		auto lineTrimmed = trim (line);
+		if (lineTrimmed.size () >= fenceLen && lineTrimmed.find_first_not_of (fence) >= fenceLen)
+		{
+			// Closing fence
+			++j;
+			break;
+		}
+		codeLines.push_back (line);
+		++j;
+	}
+
+	CodeBlock block;
+	block.language = language;
+	block.text = std::move (codeLines);
+	blocks.push_back (std::move (block));
+	return j - i;
+}
+
+//------------------------------------------------------------------------
+void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>& blocks)
+{
+	if (lines.empty ())
+		return;
+
+	// Parse blocks
+	std::size_t i = 0;
+	while (i < lines.size ())
+	{
+		// Skip empty lines
+		if (lines[i].empty ())
+		{
+			++i;
+			continue;
+		}
+
+		auto trimmed = trim (lines[i]);
+
+		// Check for code block
+		if (auto consumed = parseCodeBlock (lines, i, blocks))
+		{
+			i += *consumed;
+			continue;
+		}
+
+		// Check for heading
+		if (auto level = isHeading (lines[i]))
+		{
+			Heading heading;
+			heading.level = *level;
+			// Get content after ###
+			heading.children =
+				parseInline (trim (lines[i].substr (static_cast<std::size_t> (*level))));
+			blocks.push_back (std::move (heading));
+			++i;
+			continue;
+		}
+
+		// Check for thematic break
+		if (isThematicBreak (lines[i]))
+		{
+			blocks.push_back (ThematicBreak {});
+			++i;
+			continue;
+		}
+
+		// Check for blockquote
+		if (!trimmed.empty () && trimmed[0] == '>')
+		{
+			// Collect all consecutive blockquote lines
+			std::size_t start = i;
+			while (i < lines.size () &&
+				   ((!lines[i].empty () && trim (lines[i])[0] == '>') || lines[i].empty ()))
+			{
+				// Don't extend through empty lines after content
+				if (lines[i].empty ())
+				{
+					// Check if next non-empty line is also blockquote
+					if (i + 1 < lines.size () && !lines[i + 1].empty () &&
+						trim (lines[i + 1])[0] == '>')
+					{
+						++i;
+						continue;
+					}
+					break;
+				}
+				++i;
+			}
+
+			Blockquote bq;
+			bq.children = parseBlockquote (lines, start, i);
+			blocks.push_back (std::move (bq));
+			continue;
+		}
+
+		// Check for table
+		if (i + 1 < lines.size () && isTableRow (lines[i]) && isTableSeparator (lines[i + 1]))
+		{
+			if (auto consumed = parseTable (lines, i, blocks))
+			{
+				i += *consumed;
+				continue;
+			}
+		}
+
+		// Check for list
+		if (auto consumed = parseList (lines, i, blocks))
+		{
+			i += *consumed;
+			continue;
+		}
+
+		// Otherwise, it's a paragraph
+		// Collect consecutive non-empty, non-block lines into a paragraph
+		Paragraph para;
+		std::vector<std::string_view> paraLines;
+		while (i < lines.size ())
+		{
+			auto current = lines[i];
+			auto currentTrimmed = trim (current);
+
+			// Stop at empty line
+			if (currentTrimmed.empty ())
+				break;
+
+			// Stop at block-level constructs
+			if (isHeading (current).has_value ())
+				break;
+			if (isThematicBreak (current))
+				break;
+			if (!currentTrimmed.empty () && currentTrimmed[0] == '>')
+				break;
+			if (currentTrimmed[0] == '`' || currentTrimmed[0] == '~')
+			{
+				auto t = trim (current);
+				if (t.size () >= 3 && (t[0] == '`' || t[0] == '~') &&
+					(t[1] == t[0] || t[2] == t[0]))
+					break;
+			}
+			if (findListMarker (current) >= 0)
+				break;
+
+			paraLines.push_back (currentTrimmed);
+			++i;
+		}
+
+		para.children = parseInline (paraLines);
+		if (!para.children.empty ())
+			blocks.push_back (std::move (para));
+	}
+}
+
+//------------------------------------------------------------------------
+// Rebase the string_views after the document string has moved or copied.
+void rebaseView (std::string_view& view, const char* oldData, const char* newData)
+{
+	if (view.data () == nullptr || oldData == newData)
+		return;
+
+	auto offset = static_cast<std::size_t> (view.data () - oldData);
+	view = std::string_view (newData + offset, view.size ());
+}
+
+void rebaseViews (std::vector<std::string_view>& views, const char* oldData, const char* newData)
+{
+	for (auto& view : views)
+		rebaseView (view, oldData, newData);
+}
+
+void rebaseViews (std::vector<Inline>& inlines, const char* oldData, const char* newData);
+
+void rebaseViews (std::vector<Block>& blocks, const char* oldData, const char* newData)
+{
+	for (auto& block : blocks)
+	{
+		std::visit (
+			[&] (auto& node) {
+				using Node = std::decay_t<decltype (node)>;
+				if constexpr (std::is_same_v<Node, Paragraph> || std::is_same_v<Node, Heading>)
+				{
+					rebaseViews (node.children, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, CodeBlock>)
+				{
+					rebaseView (node.language, oldData, newData);
+					rebaseViews (node.text, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, Blockquote>)
+				{
+					rebaseViews (node.children, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, List>)
+				{
+					for (auto& item : node.items)
+						rebaseViews (item.children, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, Table>)
+				{
+					for (auto& header : node.headers)
+						rebaseView (header, oldData, newData);
+					for (auto& row : node.rows)
+						rebaseViews (row, oldData, newData);
+				}
+			},
+			block);
+	}
+}
+
+void rebaseViews (std::vector<Inline>& inlines, const char* oldData, const char* newData)
+{
+	for (auto& inlineNode : inlines)
+	{
+		std::visit (
+			[&] (auto& node) {
+				using Node = std::decay_t<decltype (node)>;
+				if constexpr (std::is_same_v<Node, Text>)
+				{
+					rebaseView (node.text, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, CodeSpan>)
+				{
+					rebaseViews (node.text, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, Emphasis> ||
+								   std::is_same_v<Node, StrongEmphasis> ||
+								   std::is_same_v<Node, Strikethrough>)
+				{
+					rebaseViews (node.children, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, Link>)
+				{
+					rebaseView (node.destination, oldData, newData);
+					rebaseViews (node.children, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, Image>)
+				{
+					rebaseView (node.source, oldData, newData);
+					rebaseView (node.altText, oldData, newData);
+				}
+				else if constexpr (std::is_same_v<Node, Autolink>)
+				{
+					rebaseView (node.destination, oldData, newData);
+					rebaseView (node.label, oldData, newData);
+				}
+			},
+			inlineNode);
+	}
+}
+
+//------------------------------------------------------------------------
+} // namespace
+
+//------------------------------------------------------------------------
+Document::Document (const Document& other) : source (other.source), blocks (other.blocks)
+{
+	rebaseViews (blocks, other.source.data (), source.data ());
+}
+
+//------------------------------------------------------------------------
+Document::Document (Document&& other) noexcept
+{
+	const char* oldData = other.source.data ();
+	source = std::move (other.source);
+	rebaseViews (other.blocks, oldData, source.data ());
+	blocks = std::move (other.blocks);
+}
+
+//------------------------------------------------------------------------
+Document& Document::operator= (const Document& other)
+{
+	if (this != &other)
+	{
+		source = other.source;
+		blocks = other.blocks;
+		rebaseViews (blocks, other.source.data (), source.data ());
+	}
+	return *this;
+}
+
+//------------------------------------------------------------------------
+Document& Document::operator= (Document&& other) noexcept
+{
+	if (this != &other)
+	{
+		const char* oldData = other.source.data ();
+		source = std::move (other.source);
+		rebaseViews (other.blocks, oldData, source.data ());
+		blocks = std::move (other.blocks);
+	}
+	return *this;
+}
+
+//------------------------------------------------------------------------
+std::shared_ptr<const Document> parse (std::string_view source)
+{
+	try
+	{
+		return parse (std::string (source));
+	}
+	catch (...)
+	{
+		return {};
+	}
+}
+
+//------------------------------------------------------------------------
+std::shared_ptr<const Document> parse (std::string&& source)
+{
+	try
+	{
+		auto doc = std::make_shared<Document> ();
+		doc->source = std::move (source);
+
+		auto lines = splitLines (doc->source);
+		parseBlocks (lines, doc->blocks);
+
+		return doc;
+	}
+	catch (...)
+	{
+		return {};
+	}
+}
+
+//------------------------------------------------------------------------
+} // namespace Markdown

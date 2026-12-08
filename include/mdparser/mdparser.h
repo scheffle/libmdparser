@@ -1,0 +1,239 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+//------------------------------------------------------------------------
+namespace Markdown {
+
+//------------------------------------------------------------------------
+// forward
+struct Text;
+struct CodeSpan;
+struct Emphasis;
+struct StrongEmphasis;
+struct Strikethrough;
+struct LineBreak;
+struct Link;
+struct Image;
+struct Autolink;
+struct Heading;
+struct Paragraph;
+struct CodeBlock;
+struct Blockquote;
+struct ThematicBreak;
+struct ListItem;
+struct List;
+struct Table;
+
+//------------------------------------------------------------------------
+/** An inline node. Inline nodes form the content of paragraphs, headings, table cells and
+ *	similar containers.
+ */
+using Inline = std::variant<Text, CodeSpan, Emphasis, StrongEmphasis, Strikethrough, LineBreak,
+							Link, Image, Autolink>;
+
+//------------------------------------------------------------------------
+/** A block node. Blocks are the top-level elements of a document. */
+using Block = std::variant<Paragraph, Heading, CodeBlock, Blockquote, ThematicBreak, List, Table>;
+
+//------------------------------------------------------------------------
+// Inline nodes
+
+//------------------------------------------------------------------------
+/** A run of literal text. */
+struct Text
+{
+	/** The text. It is a view into the owning Document's source. */
+	std::string_view text;
+};
+
+//------------------------------------------------------------------------
+/** An inline code span, i.e. text enclosed in backticks. */
+struct CodeSpan
+{
+	/** The content without the backticks, split into one fragment per source line. Single-line
+		spans therefore have exactly one fragment. */
+	std::vector<std::string_view> text;
+};
+
+//------------------------------------------------------------------------
+/** Emphasis, i.e. text enclosed in single `*` or `_` markers. */
+struct Emphasis
+{
+	std::vector<Inline> children;
+};
+
+//------------------------------------------------------------------------
+/** Strong emphasis, i.e. text enclosed in double `*` or `_` markers. */
+struct StrongEmphasis
+{
+	std::vector<Inline> children;
+};
+
+//------------------------------------------------------------------------
+/** Strikethrough, i.e. text enclosed in double `~` markers. */
+struct Strikethrough
+{
+	std::vector<Inline> children;
+};
+
+//------------------------------------------------------------------------
+/** A line break between two source lines of the same inline container. */
+struct LineBreak
+{
+};
+
+//------------------------------------------------------------------------
+/** A link, i.e. `[text](destination)`. */
+struct Link
+{
+	/** The link destination, as written between the parentheses. */
+	std::string_view destination;
+	/** The parsed link text. */
+	std::vector<Inline> children;
+};
+
+//------------------------------------------------------------------------
+/** An image, i.e. `![alt](source)`. */
+struct Image
+{
+	/** The image source, as written between the parentheses. */
+	std::string_view source;
+	/** The alternative text, as written between the brackets. */
+	std::string_view altText;
+};
+
+//------------------------------------------------------------------------
+/** An autolink, i.e. `<destination>`. Both URI and email forms are supported.
+ *
+ *	The destination is the raw text between the angle brackets. For email autolinks it is the bare
+ *	address; consumers that need a link target should prefix it with `mailto:` when `isEmail` is
+ *	true.
+ */
+struct Autolink
+{
+	/** The raw text between the angle brackets. */
+	std::string_view destination;
+	/** The text to display, equal to `destination`. */
+	std::string_view label;
+	/** True for email autolinks, false for URI autolinks. */
+	bool isEmail {false};
+};
+
+//------------------------------------------------------------------------
+// Block nodes
+
+//------------------------------------------------------------------------
+/** A heading, i.e. one to six leading `#` markers followed by the content. */
+struct Heading
+{
+	/** The heading level, from 1 to 6. */
+	int32_t level {0};
+	std::vector<Inline> children;
+};
+
+//------------------------------------------------------------------------
+/** A paragraph of inline content. */
+struct Paragraph
+{
+	std::vector<Inline> children;
+};
+
+//------------------------------------------------------------------------
+/** A fenced code block. */
+struct CodeBlock
+{
+	/** The trimmed info string following the opening fence, for example a language name. */
+	std::string_view language;
+	/** The code content without the fences, split into one fragment per source line. Empty lines
+		are preserved as empty fragments. */
+	std::vector<std::string_view> text;
+};
+
+//------------------------------------------------------------------------
+/** A blockquote, i.e. one or more lines prefixed with `>`. */
+struct Blockquote
+{
+	/** The parsed content with the quote markers removed. */
+	std::vector<Block> children;
+};
+
+//------------------------------------------------------------------------
+/** A thematic break, i.e. a horizontal rule such as `---` or `***`. */
+struct ThematicBreak
+{
+};
+
+//------------------------------------------------------------------------
+/** An item of a list. */
+struct ListItem
+{
+	std::vector<Block> children;
+	/** True if the item starts with a task list marker, i.e. `[ ]` or `[x]`. */
+	bool isTask {false};
+	/** True if the task list item is checked, i.e. marked with `[x]` or `[X]`. */
+	bool checked {false};
+};
+
+//------------------------------------------------------------------------
+/** A list of items. */
+struct List
+{
+	/** True for an ordered list, false for an unordered one. */
+	bool ordered {false};
+	/** The first number of an ordered list, or 1 for an unordered list. */
+	int32_t start {0};
+	std::vector<ListItem> items;
+};
+
+//------------------------------------------------------------------------
+/** A table with a header row and zero or more body rows. */
+struct Table
+{
+	/** The parsed header cell texts. */
+	std::vector<std::string_view> headers;
+	/** The body rows, each holding the inline content of its cells. */
+	std::vector<std::vector<Inline>> rows;
+};
+
+//------------------------------------------------------------------------
+/** A parsed Markdown document.
+ *
+ *	All string views in the node tree point into `source`, which owns both the original input and
+ *	nothing else. Copying or moving a Document rebases those views onto the new `source`.
+ */
+struct Document
+{
+	Document () = default;
+	Document (const Document& other);
+	Document (Document&& other) noexcept;
+	Document& operator= (const Document& other);
+	Document& operator= (Document&& other) noexcept;
+
+	/** The original Markdown source that all views in `blocks` refer to. */
+	std::string source;
+	/** The top-level block nodes of the document. */
+	std::vector<Block> blocks;
+};
+
+//------------------------------------------------------------------------
+/** Parses Markdown, taking ownership of source.
+ *
+ *	Returns an empty pointer if parsing fails.
+ */
+std::shared_ptr<const Document> parse (std::string&& source);
+
+//------------------------------------------------------------------------
+/** Parses Markdown, copying source into the returned document.
+ *
+ *	Returns an empty pointer if parsing fails.
+ */
+std::shared_ptr<const Document> parse (std::string_view source);
+
+//------------------------------------------------------------------------
+} // Markdown
