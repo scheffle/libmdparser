@@ -307,8 +307,11 @@ TEST (markdown, tables)
 	EXPECT_EQ (table.headers[0], "a");
 	EXPECT_EQ (table.headers[1], "b");
 	ASSERT_EQ (table.rows.size (), 2);
-	EXPECT_EQ (textOf (table.rows[0]), "cd");
-	EXPECT_EQ (textOf (table.rows[1]), "e");
+	ASSERT_EQ (table.rows[0].size (), 2);
+	EXPECT_EQ (textOf (table.rows[0][0]), "c");
+	EXPECT_EQ (textOf (table.rows[0][1]), "d");
+	ASSERT_EQ (table.rows[1].size (), 1);
+	EXPECT_EQ (textOf (table.rows[1][0]), "e");
 	EXPECT_EQ (textOf (std::get<Paragraph> (doc.getBlocks ()[1]).children), "After");
 }
 
@@ -336,7 +339,26 @@ TEST (markdown, tableRowsWithEmptyCells)
 	const auto& table = std::get<Table> (doc.getBlocks ()[0]);
 	ASSERT_EQ (table.headers.size (), 2);
 	ASSERT_EQ (table.rows.size (), 1);
-	EXPECT_EQ (textOf (table.rows[0]), "cd");
+	ASSERT_EQ (table.rows[0].size (), 3);
+	EXPECT_EQ (textOf (table.rows[0][0]), "c");
+	EXPECT_TRUE (table.rows[0][1].empty ());
+	EXPECT_EQ (textOf (table.rows[0][2]), "d");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, tableRowsKeepCellsSeparate)
+{
+	auto docPtr = parseSource ("h1|h2\n---|---\n*a*|b");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& doc = *docPtr;
+
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& table = std::get<Table> (doc.getBlocks ()[0]);
+	ASSERT_EQ (table.rows.size (), 1);
+	ASSERT_EQ (table.rows[0].size (), 2);
+	ASSERT_EQ (table.rows[0][0].size (), 1);
+	EXPECT_TRUE (std::holds_alternative<Emphasis> (table.rows[0][0][0]));
+	EXPECT_EQ (textOf (table.rows[0][1]), "b");
 }
 
 //------------------------------------------------------------------------

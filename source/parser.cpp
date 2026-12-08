@@ -664,12 +664,9 @@ std::optional<std::size_t> parseTable (const std::vector<std::string_view>& line
 		   !lines[j].empty ())
 	{
 		std::vector<std::string_view> cells = splitTableRow (lines[j]);
-		std::vector<Inline> row;
+		TableRow row;
 		for (auto cell : cells)
-		{
-			auto inlines = parseInline (cell);
-			row.insert (row.end (), inlines.begin (), inlines.end ());
-		}
+			row.push_back (parseInline (cell));
 		table.rows.push_back (std::move (row));
 		++j;
 	}
@@ -1044,7 +1041,8 @@ void rebaseViews (std::vector<Block>& blocks, const char* oldData, const char* n
 					for (auto& header : node.headers)
 						rebaseView (header, oldData, newData);
 					for (auto& row : node.rows)
-						rebaseViews (row, oldData, newData);
+						for (auto& cell : row)
+							rebaseViews (cell, oldData, newData);
 				}
 			},
 			block);

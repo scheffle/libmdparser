@@ -192,13 +192,20 @@ struct List
 };
 
 //------------------------------------------------------------------------
+/** The inline content of a single table cell. */
+using TableCell = std::vector<Inline>;
+
+/** One table body row, holding one entry per cell in source order. */
+using TableRow = std::vector<TableCell>;
+
+//------------------------------------------------------------------------
 /** A table with a header row and zero or more body rows. */
 struct Table
 {
 	/** The parsed header cell texts. */
 	std::vector<std::string_view> headers;
-	/** The body rows, each holding the inline content of its cells. */
-	std::vector<std::vector<Inline>> rows;
+	/** The body rows, each holding one entry per cell. */
+	std::vector<TableRow> rows;
 };
 
 //------------------------------------------------------------------------
