@@ -477,6 +477,48 @@ TEST (markdown, whitespaceOnlyLinesAreIgnored)
 }
 
 //------------------------------------------------------------------------
+TEST (markdown, deeplyNestedBlockquotesAreBounded)
+{
+	std::string source;
+	for (int i = 0; i < 5000; ++i)
+		source += "> ";
+	source += "deep";
+
+	auto docPtr = parseSource (std::move (source));
+	ASSERT_NE (docPtr, nullptr);
+	ASSERT_EQ (docPtr->getBlocks ().size (), 1);
+
+	const Block* block = &docPtr->getBlocks ()[0];
+	std::size_t depth = 0;
+	while (std::holds_alternative<Blockquote> (*block))
+	{
+		const auto& quote = std::get<Blockquote> (*block);
+		++depth;
+		if (quote.children.empty ())
+			break;
+		block = &quote.children[0];
+	}
+
+	EXPECT_GT (depth, 0u);
+	EXPECT_LT (depth, 100u);
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, manyUnmatchedDelimiters)
+{
+	const std::string brackets (20000, '[');
+	const std::string angles (20000, '<');
+	std::string source = brackets + '\n' + angles;
+
+	auto docPtr = parseSource (std::move (source));
+	ASSERT_NE (docPtr, nullptr);
+	ASSERT_EQ (docPtr->getBlocks ().size (), 1);
+
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	EXPECT_EQ (textOf (para.children), brackets + '\n' + angles);
+}
+
+//------------------------------------------------------------------------
 TEST (markdown, unorderedListMarkers)
 {
 	for (const char* source : {"- dash", "+ plus", "* star"})
@@ -573,8 +615,7 @@ TEST (markdown, taskListRequiresValidMarker)
 	ASSERT_EQ (list.items.size (), 4);
 
 	EXPECT_FALSE (list.items[0].isTask);
-	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[0].children[0]).children),
-			   "[link] text");
+	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[0].children[0]).children), "[link] text");
 
 	EXPECT_FALSE (list.items[1].isTask);
 	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[1].children[0]).children), "[] empty");

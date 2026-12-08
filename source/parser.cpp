@@ -1,5 +1,6 @@
 #include "mdparser/mdparser.h"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <optional>
 #include <string>
@@ -34,6 +35,41 @@ bool isQuoteLine (std::string_view line)
 {
 	auto trimmed = trim (line);
 	return !trimmed.empty () && trimmed[0] == '>';
+}
+
+//------------------------------------------------------------------------
+// Limits that keep pathological input from exhausting the stack.
+constexpr std::size_t maxInlineNesting = 64;
+constexpr std::size_t maxBlockNesting = 64;
+
+//------------------------------------------------------------------------
+// Delimiters whose positions are indexed so repeated closer searches stay
+// logarithmic instead of rescanning the remaining input for every opener.
+constexpr std::size_t indexedCharCount = 8;
+
+std::size_t indexSlot (char c)
+{
+	switch (c)
+	{
+		case '<':
+			return 0;
+		case '>':
+			return 1;
+		case ']':
+			return 2;
+		case ')':
+			return 3;
+		case '*':
+			return 4;
+		case '_':
+			return 5;
+		case '~':
+			return 6;
+		case '`':
+			return 7;
+		default:
+			return indexedCharCount;
+	}
 }
 
 std::vector<std::string_view> splitLines (std::string_view source)
@@ -78,6 +114,18 @@ public:
 				++offset;
 		}
 		totalSize = offset;
+
+		// Index delimiters once so repeated closer searches are logarithmic.
+		for (std::size_t i = 0; i < lines.size (); ++i)
+		{
+			const auto line = lines[i];
+			for (std::size_t j = 0; j < line.size (); ++j)
+			{
+				auto slot = indexSlot (line[j]);
+				if (slot < positions.size ())
+					positions[slot].push_back (starts[i] + j);
+			}
+		}
 	}
 
 	std::size_t size () const { return totalSize; }
@@ -92,6 +140,64 @@ public:
 	}
 
 	std::size_t find (char c, std::size_t start) const
+	{
+		auto slot = indexSlot (c);
+		if (slot < positions.size ())
+		{
+			const auto& occurrences = positions[slot];
+			auto it = std::lower_bound (occurrences.begin (), occurrences.end (), start);
+			return it == occurrences.end () ? std::string_view::npos
+											: static_cast<std::size_t> (*it);
+		}
+
+		return findLinear (c, start);
+	}
+
+	bool sameLine (std::size_t start, std::size_t end) const
+	{
+		return lineIndex (start) == lineIndex (end);
+	}
+
+	std::string_view lineSlice (std::size_t start, std::size_t end) const
+	{
+		auto line = lineIndex (start);
+		auto localStart = start - starts[line];
+		auto localEnd = end - starts[line];
+		return lines[line].substr (localStart, localEnd - localStart);
+	}
+
+	template<typename Callback>
+	void forEachFragment (std::size_t start, std::size_t end, Callback&& callback) const
+	{
+		if (start >= end || lines.empty ())
+			return;
+
+		auto startLine = lineIndex (start);
+		auto endLine = lineIndex (end);
+		for (auto line = startLine; line <= endLine; ++line)
+		{
+			auto localStart = line == startLine ? start - starts[line] : 0;
+			auto localEnd = line == endLine ? end - starts[line] : lines[line].size ();
+			if (localStart > lines[line].size ())
+				localStart = lines[line].size ();
+			if (localEnd > lines[line].size ())
+				localEnd = lines[line].size ();
+			if (localEnd < localStart)
+				localEnd = localStart;
+			callback (lines[line].substr (localStart, localEnd - localStart));
+		}
+	}
+
+	std::vector<std::string_view> fragments (std::size_t start, std::size_t end) const
+	{
+		std::vector<std::string_view> result;
+		forEachFragment (start, end,
+						 [&] (std::string_view fragment) { result.push_back (fragment); });
+		return result;
+	}
+
+private:
+	std::size_t findLinear (char c, std::size_t start) const
 	{
 		if (start >= totalSize)
 			return std::string_view::npos;
@@ -126,44 +232,6 @@ public:
 		return std::string_view::npos;
 	}
 
-	bool sameLine (std::size_t start, std::size_t end) const
-	{
-		return lineIndex (start) == lineIndex (end);
-	}
-
-	std::string_view lineSlice (std::size_t start, std::size_t end) const
-	{
-		auto line = lineIndex (start);
-		auto localStart = start - starts[line];
-		auto localEnd = end - starts[line];
-		return lines[line].substr (localStart, localEnd - localStart);
-	}
-
-	std::vector<std::string_view> fragments (std::size_t start, std::size_t end) const
-	{
-		std::vector<std::string_view> result;
-		if (start >= end || lines.empty ())
-			return result;
-
-		auto startLine = lineIndex (start);
-		auto endLine = lineIndex (end);
-		for (auto line = startLine; line <= endLine; ++line)
-		{
-			auto localStart = line == startLine ? start - starts[line] : 0;
-			auto localEnd = line == endLine ? end - starts[line] : lines[line].size ();
-			if (localStart > lines[line].size ())
-				localStart = lines[line].size ();
-			if (localEnd > lines[line].size ())
-				localEnd = lines[line].size ();
-			if (localEnd < localStart)
-				localEnd = localStart;
-			result.push_back (lines[line].substr (localStart, localEnd - localStart));
-		}
-
-		return result;
-	}
-
-private:
 	std::size_t lineIndex (std::size_t pos) const
 	{
 		auto it = std::upper_bound (starts.begin (), starts.end (), pos);
@@ -172,6 +240,7 @@ private:
 
 	const std::vector<std::string_view>& lines;
 	std::vector<std::size_t> starts;
+	std::array<std::vector<std::size_t>, indexedCharCount> positions;
 	std::size_t totalSize = 0;
 };
 
@@ -179,14 +248,14 @@ private:
 void appendText (std::vector<Inline>& result, const InlineText& text, std::size_t start,
 				 std::size_t end)
 {
-	auto fragments = text.fragments (start, end);
-	for (std::size_t i = 0; i < fragments.size (); ++i)
-	{
-		if (i > 0)
+	bool first = true;
+	text.forEachFragment (start, end, [&] (std::string_view fragment) {
+		if (!first)
 			result.push_back (LineBreak {});
-		if (!fragments[i].empty ())
-			result.push_back (Text {fragments[i]});
-	}
+		first = false;
+		if (!fragment.empty ())
+			result.push_back (Text {fragment});
+	});
 }
 
 //------------------------------------------------------------------------
@@ -340,9 +409,18 @@ bool isAutolinkEmail (std::string_view content)
 
 //------------------------------------------------------------------------
 // Parse inline text into vector<Inline>
-std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start, std::size_t end)
+std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start, std::size_t end,
+									  std::size_t depth = 0)
 {
 	std::vector<Inline> result;
+
+	// Beyond the nesting limit, keep the remaining content as literal text.
+	if (depth >= maxInlineNesting)
+	{
+		appendText (result, text, start, end);
+		return result;
+	}
+
 	std::size_t pos = start;
 	std::size_t textStart = start;
 
@@ -365,30 +443,27 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 			}
 
 			auto contentStart = pos;
-			auto closePos = pos;
+			auto closePos = contentStart;
 			bool found = false;
-			while (closePos < end)
+			while (true)
 			{
-				if (text[closePos] == '`')
+				closePos = findWithin (text, '`', closePos, end);
+				if (closePos == std::string_view::npos)
+					break;
+
+				std::size_t count = 0;
+				auto tmp = closePos;
+				while (tmp < end && text[tmp] == '`')
 				{
-					std::size_t count = 0;
-					auto tmp = closePos;
-					while (tmp < end && text[tmp] == '`')
-					{
-						++tmp;
-						++count;
-					}
-					if (count == ticks)
-					{
-						found = true;
-						break;
-					}
-					closePos = tmp;
+					++tmp;
+					++count;
 				}
-				else
+				if (count == ticks)
 				{
-					++closePos;
+					found = true;
+					break;
 				}
+				closePos = tmp;
 			}
 
 			if (!found)
@@ -416,21 +491,24 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 				auto innerStart = pos + 2;
 				auto searchPos = innerStart;
 				bool found = false;
-				while (searchPos < end)
+				while (true)
 				{
-					if (text[searchPos] == marker && searchPos + 1 < end &&
-						text[searchPos + 1] == marker)
+					auto candidate = findWithin (text, marker, searchPos, end);
+					if (candidate == std::string_view::npos || candidate + 1 >= end)
+						break;
+					if (text[candidate + 1] == marker)
 					{
+						searchPos = candidate;
 						found = true;
 						break;
 					}
-					++searchPos;
+					searchPos = candidate + 1;
 				}
 
 				if (found)
 				{
 					flushText (pos);
-					auto inner = parseInlineRange (text, innerStart, searchPos);
+					auto inner = parseInlineRange (text, innerStart, searchPos, depth + 1);
 					if (marker == '~')
 						result.push_back (Strikethrough {std::move (inner)});
 					else
@@ -444,17 +522,8 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 			// Single emphasis
 			{
 				auto innerStart = pos + 1;
-				auto searchPos = innerStart;
-				bool found = false;
-				while (searchPos < end)
-				{
-					if (text[searchPos] == marker && searchPos > pos + 1)
-					{
-						found = true;
-						break;
-					}
-					++searchPos;
-				}
+				auto searchPos = findWithin (text, marker, pos + 2, end);
+				bool found = searchPos != std::string_view::npos;
 
 				if (found)
 				{
@@ -465,7 +534,8 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 						continue;
 					}
 					flushText (pos);
-					result.push_back (Emphasis {parseInlineRange (text, innerStart, searchPos)});
+					result.push_back (
+						Emphasis {parseInlineRange (text, innerStart, searchPos, depth + 1)});
 					pos = searchPos + 1;
 					textStart = pos;
 					continue;
@@ -481,7 +551,12 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 		if (text[pos] == '<')
 		{
 			auto close = findWithin (text, '>', pos + 1, end);
-			if (close != std::string_view::npos && text.sameLine (pos, close))
+			auto nestedOpen = findWithin (text, '<', pos + 1, end);
+
+			// Nested '<' means the content is invalid; skip the expensive check.
+			if (close != std::string_view::npos &&
+				(nestedOpen == std::string_view::npos || nestedOpen > close) &&
+				text.sameLine (pos, close))
 			{
 				auto content = text.lineSlice (pos + 1, close);
 				bool isEmail = false;
@@ -674,12 +749,13 @@ std::optional<std::size_t> parseTable (const std::vector<std::string_view>& line
 }
 
 //------------------------------------------------------------------------
-void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>& blocks);
+void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>& blocks,
+				  std::size_t depth = 0);
 
 //------------------------------------------------------------------------
 // Parse blockquote lines
 std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, std::size_t start,
-									std::size_t end)
+									std::size_t end, std::size_t depth)
 {
 	// Collect blockquote content
 	std::vector<std::string_view> content;
@@ -703,7 +779,7 @@ std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, 
 
 	// Parse the content as blocks
 	std::vector<Block> blocks;
-	parseBlocks (content, blocks);
+	parseBlocks (content, blocks, depth + 1);
 	return blocks;
 }
 
@@ -853,10 +929,28 @@ std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& 
 }
 
 //------------------------------------------------------------------------
-void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>& blocks)
+void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>& blocks,
+				  std::size_t depth)
 {
 	if (lines.empty ())
 		return;
+
+	// Keep pathological nesting from exhausting the stack: flatten the rest.
+	if (depth >= maxBlockNesting)
+	{
+		Paragraph para;
+		std::vector<std::string_view> paraLines;
+		for (auto line : lines)
+		{
+			auto trimmed = trim (line);
+			if (!trimmed.empty ())
+				paraLines.push_back (trimmed);
+		}
+		para.children = parseInline (paraLines);
+		if (!para.children.empty ())
+			blocks.push_back (std::move (para));
+		return;
+	}
 
 	// Parse blocks
 	std::size_t i = 0;
@@ -923,7 +1017,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			}
 
 			Blockquote bq;
-			bq.children = parseBlockquote (lines, start, i);
+			bq.children = parseBlockquote (lines, start, i, depth);
 			blocks.push_back (std::move (bq));
 			continue;
 		}
