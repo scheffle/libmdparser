@@ -1086,51 +1086,11 @@ void rebaseViews (std::vector<Inline>& inlines, const char* oldData, const char*
 } // namespace
 
 //------------------------------------------------------------------------
-Document::Document (const Document& other) : source (other.source), blocks (other.blocks)
-{
-	rebaseViews (blocks, other.source.data (), source.data ());
-}
-
-//------------------------------------------------------------------------
-Document::Document (Document&& other) noexcept
-{
-	const char* oldData = other.source.data ();
-	source = std::move (other.source);
-	rebaseViews (other.blocks, oldData, source.data ());
-	blocks = std::move (other.blocks);
-}
-
-//------------------------------------------------------------------------
-Document& Document::operator= (const Document& other)
-{
-	if (this != &other)
-	{
-		source = other.source;
-		blocks = other.blocks;
-		rebaseViews (blocks, other.source.data (), source.data ());
-	}
-	return *this;
-}
-
-//------------------------------------------------------------------------
-Document& Document::operator= (Document&& other) noexcept
-{
-	if (this != &other)
-	{
-		const char* oldData = other.source.data ();
-		source = std::move (other.source);
-		rebaseViews (other.blocks, oldData, source.data ());
-		blocks = std::move (other.blocks);
-	}
-	return *this;
-}
-
-//------------------------------------------------------------------------
-std::shared_ptr<const Document> parse (std::string_view source)
+std::shared_ptr<const Document> Document::create (std::string_view source)
 {
 	try
 	{
-		return parse (std::string (source));
+		return create (std::string (source));
 	}
 	catch (...)
 	{
@@ -1139,11 +1099,11 @@ std::shared_ptr<const Document> parse (std::string_view source)
 }
 
 //------------------------------------------------------------------------
-std::shared_ptr<const Document> parse (std::string&& source)
+std::shared_ptr<const Document> Document::create (std::string&& source)
 {
 	try
 	{
-		auto doc = std::make_shared<Document> ();
+		auto doc = std::shared_ptr<Document> (new Document);
 		doc->source = std::move (source);
 
 		auto lines = splitLines (doc->source);

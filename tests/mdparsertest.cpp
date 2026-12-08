@@ -39,14 +39,17 @@ std::string joinViews (const std::vector<std::string_view>& views, std::string_v
 
 std::shared_ptr<const Document> parseSource (const char* source)
 {
-	return Markdown::parse (std::string_view {source});
+	return Markdown::Document::create (std::string_view {source});
 }
 
-std::shared_ptr<const Document> parseSource (std::string_view source) { return Markdown::parse (source); }
+std::shared_ptr<const Document> parseSource (std::string_view source)
+{
+	return Markdown::Document::create (source);
+}
 
 std::shared_ptr<const Document> parseSource (std::string&& source)
 {
-	return Markdown::parse (std::move (source));
+	return Markdown::Document::create (std::move (source));
 }
 
 } // namespace
@@ -57,7 +60,7 @@ TEST (markdown, emptyInput)
 	auto docPtr = parseSource (std::string_view {});
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	EXPECT_TRUE (doc.blocks.empty ());
+	EXPECT_TRUE (doc.getBlocks ().empty ());
 }
 
 //------------------------------------------------------------------------
@@ -66,32 +69,32 @@ TEST (markdown, paragraph)
 	auto docPtr = parseSource (std::string_view {"Hello world"});
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	ASSERT_EQ (doc.blocks.size (), 1);
-	EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.blocks[0]));
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.getBlocks ()[0]));
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, simpleText)
 {
-	auto  docPtr = parseSource (std::string_view {"This is a test"});
+	auto docPtr = parseSource (std::string_view {"This is a test"});
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	ASSERT_EQ (doc.blocks.size (), 1);
-	EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.blocks[0]));
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.getBlocks ()[0]));
 
 	// Verify the paragraph contains expected content
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	EXPECT_FALSE (para.children.empty ());
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, multipleLines)
 {
-	auto  docPtr = parseSource (std::string_view {"Line 1\nLine 2"});
+	auto docPtr = parseSource (std::string_view {"Line 1\nLine 2"});
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 3);
 	EXPECT_EQ (std::get<Text> (para.children[0]).text, "Line 1");
 	EXPECT_TRUE (std::holds_alternative<LineBreak> (para.children[1]));
@@ -101,10 +104,10 @@ TEST (markdown, multipleLines)
 //------------------------------------------------------------------------
 TEST (markdown, multilineEmphasisSpansAfterLineBreak)
 {
-	auto  docPtr = parseSource ("before *em\ncontinued* after");
+	auto docPtr = parseSource ("before *em\ncontinued* after");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 3);
 	EXPECT_EQ (std::get<Text> (para.children[0]).text, "before ");
 	const auto& emphasis = std::get<Emphasis> (para.children[1]);
@@ -117,10 +120,10 @@ TEST (markdown, multilineEmphasisSpansAfterLineBreak)
 //------------------------------------------------------------------------
 TEST (markdown, multilineCodeSpanKeepsLineFragments)
 {
-	auto  docPtr = parseSource ("`a\nb`");
+	auto docPtr = parseSource ("`a\nb`");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 1);
 	const auto& code = std::get<CodeSpan> (para.children[0]);
 	ASSERT_EQ (code.text.size (), 2);
@@ -132,51 +135,37 @@ TEST (markdown, multilineCodeSpanKeepsLineFragments)
 TEST (markdown, stringViewSourceIsCopied)
 {
 	std::string source = "Hello world";
-	auto  docPtr = parseSource (std::string_view {source});
+	auto docPtr = parseSource (std::string_view {source});
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 	source = "Changed";
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 1);
 	EXPECT_EQ (std::get<Text> (para.children[0]).text, "Hello world");
 }
 
 //------------------------------------------------------------------------
-TEST (markdown, documentCanBeMoved)
-{
-	auto  docPtr = parseSource (std::string_view {"# Heading"});
-	ASSERT_NE (docPtr, nullptr);
-	const auto& doc = *docPtr;
-	Document moved = std::move (doc);
-
-	ASSERT_EQ (moved.blocks.size (), 1);
-	const auto& heading = std::get<Heading> (moved.blocks[0]);
-	ASSERT_EQ (heading.children.size (), 1);
-	EXPECT_EQ (std::get<Text> (heading.children[0]).text, "Heading");
-}
-
-//------------------------------------------------------------------------
 TEST (markdown, crlfLineEndings)
 {
-	auto  docPtr = parseSource ("Line 1\r\nLine 2\r\n");
+	auto docPtr = parseSource ("Line 1\r\nLine 2\r\n");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	EXPECT_EQ (textOf (para.children), "Line 1\nLine 2");
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, trailingNewlineDoesNotCreateEmptyLine)
 {
-	auto  docPtr = parseSource ("Only line\n");
+	auto docPtr = parseSource ("Only line\n");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	ASSERT_EQ (doc.blocks.size (), 1);
-	EXPECT_EQ (textOf (std::get<Paragraph> (doc.blocks[0]).children), "Only line");
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	EXPECT_EQ (textOf (std::get<Paragraph> (doc.getBlocks ()[0]).children), "Only line");
 }
 
 //------------------------------------------------------------------------
@@ -184,11 +173,11 @@ TEST (markdown, thematicBreaks)
 {
 	for (const char* source : {"***", "---", "___", "* * *", "- - -"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1) << source;
-		EXPECT_TRUE (std::holds_alternative<ThematicBreak> (doc.blocks[0])) << source;
+		ASSERT_EQ (doc.getBlocks ().size (), 1) << source;
+		EXPECT_TRUE (std::holds_alternative<ThematicBreak> (doc.getBlocks ()[0])) << source;
 	}
 }
 
@@ -197,10 +186,10 @@ TEST (markdown, nonThematicBreaks)
 {
 	for (const char* source : {"**", "*-*", "- -"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		for (const auto& block : doc.blocks)
+		for (const auto& block : doc.getBlocks ())
 			EXPECT_FALSE (std::holds_alternative<ThematicBreak> (block)) << source;
 	}
 }
@@ -209,31 +198,31 @@ TEST (markdown, nonThematicBreaks)
 TEST (markdown, headings)
 {
 	{
-		auto  docPtr = parseSource ("## Heading   ");
+		auto docPtr = parseSource ("## Heading   ");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1);
-		const auto& heading = std::get<Heading> (doc.blocks[0]);
+		ASSERT_EQ (doc.getBlocks ().size (), 1);
+		const auto& heading = std::get<Heading> (doc.getBlocks ()[0]);
 		EXPECT_EQ (heading.level, 2);
 		EXPECT_EQ (textOf (heading.children), "Heading");
 	}
 
 	{
-		auto  docPtr = parseSource ("###### Six");
+		auto docPtr = parseSource ("###### Six");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1);
-		const auto& heading = std::get<Heading> (doc.blocks[0]);
+		ASSERT_EQ (doc.getBlocks ().size (), 1);
+		const auto& heading = std::get<Heading> (doc.getBlocks ()[0]);
 		EXPECT_EQ (heading.level, 6);
 		EXPECT_EQ (textOf (heading.children), "Six");
 	}
 
 	for (const char* source : {"#", "#NoSpace", "####### TooMany"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		for (const auto& block : doc.blocks)
+		for (const auto& block : doc.getBlocks ())
 			EXPECT_FALSE (std::holds_alternative<Heading> (block)) << source;
 	}
 }
@@ -241,12 +230,12 @@ TEST (markdown, headings)
 //------------------------------------------------------------------------
 TEST (markdown, emptyCodeBlock)
 {
-	auto  docPtr = parseSource ("```\n```");
+	auto docPtr = parseSource ("```\n```");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& code = std::get<CodeBlock> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& code = std::get<CodeBlock> (doc.getBlocks ()[0]);
 	EXPECT_TRUE (code.language.empty ());
 	EXPECT_TRUE (code.text.empty ());
 }
@@ -254,12 +243,12 @@ TEST (markdown, emptyCodeBlock)
 //------------------------------------------------------------------------
 TEST (markdown, tildeCodeBlock)
 {
-	auto  docPtr = parseSource ("~~~ cpp\nint x;\n~~~");
+	auto docPtr = parseSource ("~~~ cpp\nint x;\n~~~");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& code = std::get<CodeBlock> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& code = std::get<CodeBlock> (doc.getBlocks ()[0]);
 	EXPECT_EQ (code.language, "cpp");
 	EXPECT_EQ (joinViews (code.text, "\n"), "int x;");
 }
@@ -267,12 +256,12 @@ TEST (markdown, tildeCodeBlock)
 //------------------------------------------------------------------------
 TEST (markdown, codeBlockWithoutClosingFence)
 {
-	auto  docPtr = parseSource ("```cpp\nint x;\nint y;");
+	auto docPtr = parseSource ("```cpp\nint x;\nint y;");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& code = std::get<CodeBlock> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& code = std::get<CodeBlock> (doc.getBlocks ()[0]);
 	EXPECT_EQ (code.language, "cpp");
 	ASSERT_EQ (code.text.size (), 2);
 	EXPECT_EQ (code.text[0], "int x;");
@@ -283,12 +272,12 @@ TEST (markdown, codeBlockWithoutClosingFence)
 //------------------------------------------------------------------------
 TEST (markdown, codeBlockClosingFenceCanBeLonger)
 {
-	auto  docPtr = parseSource ("```\ncode\n`````");
+	auto docPtr = parseSource ("```\ncode\n`````");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& code = std::get<CodeBlock> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& code = std::get<CodeBlock> (doc.getBlocks ()[0]);
 	EXPECT_EQ (joinViews (code.text, "\n"), "code");
 }
 
@@ -297,42 +286,41 @@ TEST (markdown, shortFencesFallThroughToParagraphs)
 {
 	for (const char* source : {"`", "``", "`xy`"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1) << source;
-		EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.blocks[0])) << source;
+		ASSERT_EQ (doc.getBlocks ().size (), 1) << source;
+		EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.getBlocks ()[0])) << source;
 	}
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, tables)
 {
-	auto  docPtr =
-		parseSource ("| a | b |\n|:--|--:|\n| c | d |\n| e |\n\nAfter");
+	auto docPtr = parseSource ("| a | b |\n|:--|--:|\n| c | d |\n| e |\n\nAfter");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 2);
-	const auto& table = std::get<Table> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 2);
+	const auto& table = std::get<Table> (doc.getBlocks ()[0]);
 	ASSERT_EQ (table.headers.size (), 2);
 	EXPECT_EQ (table.headers[0], "a");
 	EXPECT_EQ (table.headers[1], "b");
 	ASSERT_EQ (table.rows.size (), 2);
 	EXPECT_EQ (textOf (table.rows[0]), "cd");
 	EXPECT_EQ (textOf (table.rows[1]), "e");
-	EXPECT_EQ (textOf (std::get<Paragraph> (doc.blocks[1]).children), "After");
+	EXPECT_EQ (textOf (std::get<Paragraph> (doc.getBlocks ()[1]).children), "After");
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, tableWithoutRows)
 {
-	auto  docPtr = parseSource ("|\n---");
+	auto docPtr = parseSource ("|\n---");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& table = std::get<Table> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& table = std::get<Table> (doc.getBlocks ()[0]);
 	EXPECT_TRUE (table.headers.empty ());
 	EXPECT_TRUE (table.rows.empty ());
 }
@@ -340,12 +328,12 @@ TEST (markdown, tableWithoutRows)
 //------------------------------------------------------------------------
 TEST (markdown, tableRowsWithEmptyCells)
 {
-	auto  docPtr = parseSource ("a|b\n---|---\nc||d|");
+	auto docPtr = parseSource ("a|b\n---|---\nc||d|");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& table = std::get<Table> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& table = std::get<Table> (doc.getBlocks ()[0]);
 	ASSERT_EQ (table.headers.size (), 2);
 	ASSERT_EQ (table.rows.size (), 1);
 	EXPECT_EQ (textOf (table.rows[0]), "cd");
@@ -356,23 +344,23 @@ TEST (markdown, invalidTableSeparatorsFallThroughToParagraphs)
 {
 	for (const char* source : {"a|b\nplain", "a|b\nx-y", "a|b\n| |"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1) << source;
-		EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.blocks[0])) << source;
+		ASSERT_EQ (doc.getBlocks ().size (), 1) << source;
+		EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.getBlocks ()[0])) << source;
 	}
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, blockquotes)
 {
-	auto  docPtr = parseSource ("> quote\n> line");
+	auto docPtr = parseSource ("> quote\n> line");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& quote = std::get<Blockquote> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& quote = std::get<Blockquote> (doc.getBlocks ()[0]);
 	ASSERT_EQ (quote.children.size (), 1);
 	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[0]).children), "quote\nline");
 }
@@ -380,12 +368,12 @@ TEST (markdown, blockquotes)
 //------------------------------------------------------------------------
 TEST (markdown, blockquoteWithEmptyQuotedLine)
 {
-	auto  docPtr = parseSource ("> first\n>\n> third");
+	auto docPtr = parseSource ("> first\n>\n> third");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& quote = std::get<Blockquote> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& quote = std::get<Blockquote> (doc.getBlocks ()[0]);
 	ASSERT_EQ (quote.children.size (), 2);
 	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[0]).children), "first");
 	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[1]).children), "third");
@@ -394,37 +382,37 @@ TEST (markdown, blockquoteWithEmptyQuotedLine)
 //------------------------------------------------------------------------
 TEST (markdown, blockquoteContinuesAcrossBlankLine)
 {
-	auto  docPtr = parseSource ("> first\n\n> second");
+	auto docPtr = parseSource ("> first\n\n> second");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& quote = std::get<Blockquote> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& quote = std::get<Blockquote> (doc.getBlocks ()[0]);
 	ASSERT_EQ (quote.children.size (), 2);
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, blockquoteStopsAtBlankLineFollowedByText)
 {
-	auto  docPtr = parseSource ("> first\n\nplain");
+	auto docPtr = parseSource ("> first\n\nplain");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 2);
-	ASSERT_TRUE (std::holds_alternative<Blockquote> (doc.blocks[0]));
-	ASSERT_TRUE (std::holds_alternative<Paragraph> (doc.blocks[1]));
-	EXPECT_EQ (textOf (std::get<Paragraph> (doc.blocks[1]).children), "plain");
+	ASSERT_EQ (doc.getBlocks ().size (), 2);
+	ASSERT_TRUE (std::holds_alternative<Blockquote> (doc.getBlocks ()[0]));
+	ASSERT_TRUE (std::holds_alternative<Paragraph> (doc.getBlocks ()[1]));
+	EXPECT_EQ (textOf (std::get<Paragraph> (doc.getBlocks ()[1]).children), "plain");
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, blockquoteWithoutSpaceAfterMarker)
 {
-	auto  docPtr = parseSource (">no space");
+	auto docPtr = parseSource (">no space");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& quote = std::get<Blockquote> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& quote = std::get<Blockquote> (doc.getBlocks ()[0]);
 	ASSERT_EQ (quote.children.size (), 1);
 	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[0]).children), "no space");
 }
@@ -432,12 +420,12 @@ TEST (markdown, blockquoteWithoutSpaceAfterMarker)
 //------------------------------------------------------------------------
 TEST (markdown, nestedBlockquote)
 {
-	auto  docPtr = parseSource ("> > nested");
+	auto docPtr = parseSource ("> > nested");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& quote = std::get<Blockquote> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& quote = std::get<Blockquote> (doc.getBlocks ()[0]);
 	ASSERT_EQ (quote.children.size (), 1);
 	const auto& inner = std::get<Blockquote> (quote.children[0]);
 	ASSERT_EQ (inner.children.size (), 1);
@@ -449,11 +437,11 @@ TEST (markdown, unorderedListMarkers)
 {
 	for (const char* source : {"- dash", "+ plus", "* star"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1) << source;
-		const auto& list = std::get<List> (doc.blocks[0]);
+		ASSERT_EQ (doc.getBlocks ().size (), 1) << source;
+		const auto& list = std::get<List> (doc.getBlocks ()[0]);
 		EXPECT_FALSE (list.ordered) << source;
 		EXPECT_EQ (list.start, 1);
 		ASSERT_EQ (list.items.size (), 1);
@@ -464,22 +452,22 @@ TEST (markdown, unorderedListMarkers)
 TEST (markdown, orderedLists)
 {
 	{
-		auto  docPtr = parseSource ("3. three\n4. four");
+		auto docPtr = parseSource ("3. three\n4. four");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1);
-		const auto& list = std::get<List> (doc.blocks[0]);
+		ASSERT_EQ (doc.getBlocks ().size (), 1);
+		const auto& list = std::get<List> (doc.getBlocks ()[0]);
 		EXPECT_TRUE (list.ordered);
 		EXPECT_EQ (list.start, 3);
 		EXPECT_EQ (list.items.size (), 2);
 	}
 
 	{
-		auto  docPtr = parseSource ("5) five");
+		auto docPtr = parseSource ("5) five");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1);
-		const auto& list = std::get<List> (doc.blocks[0]);
+		ASSERT_EQ (doc.getBlocks ().size (), 1);
+		const auto& list = std::get<List> (doc.getBlocks ()[0]);
 		EXPECT_TRUE (list.ordered);
 		EXPECT_EQ (list.start, 5);
 	}
@@ -488,12 +476,12 @@ TEST (markdown, orderedLists)
 //------------------------------------------------------------------------
 TEST (markdown, taskListItems)
 {
-	auto  docPtr = parseSource ("- [ ] todo\n- [x] done\n- [X] also");
+	auto docPtr = parseSource ("- [ ] todo\n- [x] done\n- [X] also");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 1);
-	const auto& list = std::get<List> (doc.blocks[0]);
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& list = std::get<List> (doc.getBlocks ()[0]);
 	ASSERT_EQ (list.items.size (), 3);
 	EXPECT_TRUE (list.items[0].isTask);
 	EXPECT_FALSE (list.items[0].checked);
@@ -507,11 +495,11 @@ TEST (markdown, taskListItems)
 TEST (markdown, taskListEdgeCases)
 {
 	{
-		auto  docPtr = parseSource ("- [ ]");
+		auto docPtr = parseSource ("- [ ]");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1);
-		const auto& list = std::get<List> (doc.blocks[0]);
+		ASSERT_EQ (doc.getBlocks ().size (), 1);
+		const auto& list = std::get<List> (doc.getBlocks ()[0]);
 		ASSERT_EQ (list.items.size (), 1);
 		EXPECT_TRUE (list.items[0].isTask);
 		EXPECT_TRUE (list.items[0].children.empty () ||
@@ -519,11 +507,11 @@ TEST (markdown, taskListEdgeCases)
 	}
 
 	{
-		auto  docPtr = parseSource ("- [x");
+		auto docPtr = parseSource ("- [x");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 1);
-		const auto& list = std::get<List> (doc.blocks[0]);
+		ASSERT_EQ (doc.getBlocks ().size (), 1);
+		const auto& list = std::get<List> (doc.getBlocks ()[0]);
 		ASSERT_EQ (list.items.size (), 1);
 		EXPECT_FALSE (list.items[0].isTask);
 	}
@@ -532,41 +520,41 @@ TEST (markdown, taskListEdgeCases)
 //------------------------------------------------------------------------
 TEST (markdown, listStopsBeforeParagraph)
 {
-	auto  docPtr = parseSource ("- item\nplain");
+	auto docPtr = parseSource ("- item\nplain");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	ASSERT_EQ (doc.blocks.size (), 2);
-	EXPECT_TRUE (std::holds_alternative<List> (doc.blocks[0]));
-	EXPECT_EQ (textOf (std::get<Paragraph> (doc.blocks[1]).children), "plain");
+	ASSERT_EQ (doc.getBlocks ().size (), 2);
+	EXPECT_TRUE (std::holds_alternative<List> (doc.getBlocks ()[0]));
+	EXPECT_EQ (textOf (std::get<Paragraph> (doc.getBlocks ()[1]).children), "plain");
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, inlineCodeSpans)
 {
 	{
-		auto  docPtr = parseSource ("`code`");
+		auto docPtr = parseSource ("`code`");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		ASSERT_EQ (para.children.size (), 1);
 		EXPECT_EQ (joinViews (std::get<CodeSpan> (para.children[0]).text), "code");
 	}
 
 	{
-		auto  docPtr = parseSource ("x ``a`b``");
+		auto docPtr = parseSource ("x ``a`b``");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		ASSERT_EQ (para.children.size (), 2);
 		EXPECT_EQ (joinViews (std::get<CodeSpan> (para.children[1]).text), "a`b");
 	}
 
 	{
-		auto  docPtr = parseSource ("abc `unclosed");
+		auto docPtr = parseSource ("abc `unclosed");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), "abc `unclosed");
 	}
 }
@@ -575,38 +563,38 @@ TEST (markdown, inlineCodeSpans)
 TEST (markdown, inlineEmphasis)
 {
 	{
-		auto  docPtr = parseSource ("*em*");
+		auto docPtr = parseSource ("*em*");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		ASSERT_EQ (para.children.size (), 1);
 		EXPECT_TRUE (std::holds_alternative<Emphasis> (para.children[0]));
 	}
 
 	{
-		auto  docPtr = parseSource ("_em_");
+		auto docPtr = parseSource ("_em_");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		ASSERT_EQ (para.children.size (), 1);
 		EXPECT_TRUE (std::holds_alternative<Emphasis> (para.children[0]));
 	}
 
 	for (const char* source : {"**strong**", "__strong__"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		ASSERT_EQ (para.children.size (), 1) << source;
 		EXPECT_TRUE (std::holds_alternative<StrongEmphasis> (para.children[0])) << source;
 	}
 
 	{
-		auto  docPtr = parseSource ("x ~~strike~~");
+		auto docPtr = parseSource ("x ~~strike~~");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		ASSERT_EQ (para.children.size (), 2);
 		EXPECT_TRUE (std::holds_alternative<Strikethrough> (para.children[1]));
 	}
@@ -616,43 +604,43 @@ TEST (markdown, inlineEmphasis)
 TEST (markdown, inlineEmphasisEdgeCases)
 {
 	{
-		auto  docPtr = parseSource ("~single~");
+		auto docPtr = parseSource ("~single~");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), "~single~");
 	}
 
 	{
-		auto  docPtr = parseSource ("a * b");
+		auto docPtr = parseSource ("a * b");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), "a * b");
 	}
 
 	{
-		auto  docPtr = parseSource ("**x*");
+		auto docPtr = parseSource ("**x*");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_FALSE (para.children.empty ());
 		EXPECT_TRUE (std::holds_alternative<Emphasis> (para.children[0]));
 	}
 
 	{
-		auto  docPtr = parseSource ("~~");
+		auto docPtr = parseSource ("~~");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), "~~");
 	}
 
 	{
-		auto  docPtr = parseSource ("*");
+		auto docPtr = parseSource ("*");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), "*");
 	}
 }
@@ -660,11 +648,11 @@ TEST (markdown, inlineEmphasisEdgeCases)
 //------------------------------------------------------------------------
 TEST (markdown, inlineLinks)
 {
-	auto  docPtr = parseSource ("[text](url)");
+	auto docPtr = parseSource ("[text](url)");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 1);
 	const auto& link = std::get<Link> (para.children[0]);
 	EXPECT_EQ (link.destination, "url");
@@ -674,11 +662,11 @@ TEST (markdown, inlineLinks)
 //------------------------------------------------------------------------
 TEST (markdown, inlineLinkWithEmphasis)
 {
-	auto  docPtr = parseSource ("[*em*](url)");
+	auto docPtr = parseSource ("[*em*](url)");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 1);
 	const auto& link = std::get<Link> (para.children[0]);
 	ASSERT_EQ (link.children.size (), 1);
@@ -690,10 +678,10 @@ TEST (markdown, invalidLinksFallThroughToText)
 {
 	for (const char* source : {"[text", "[text]x", "[text](url"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), source) << source;
 	}
 }
@@ -701,11 +689,11 @@ TEST (markdown, invalidLinksFallThroughToText)
 //------------------------------------------------------------------------
 TEST (markdown, inlineImages)
 {
-	auto  docPtr = parseSource ("![alt](src)");
+	auto docPtr = parseSource ("![alt](src)");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 1);
 	const auto& image = std::get<Image> (para.children[0]);
 	EXPECT_EQ (image.source, "src");
@@ -717,10 +705,10 @@ TEST (markdown, invalidImagesFallThroughToText)
 {
 	for (const char* source : {"![alt", "![alt]x", "![alt](src"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), source) << source;
 	}
 }
@@ -728,21 +716,21 @@ TEST (markdown, invalidImagesFallThroughToText)
 //------------------------------------------------------------------------
 TEST (markdown, plainExclamationMark)
 {
-	auto  docPtr = parseSource ("hello!");
+	auto docPtr = parseSource ("hello!");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	EXPECT_EQ (textOf (para.children), "hello!");
 }
 
 //------------------------------------------------------------------------
 TEST (markdown, uriAutolinks)
 {
-	auto  docPtr = parseSource ("see <https://example.com> now");
+	auto docPtr = parseSource ("see <https://example.com> now");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 3);
 	EXPECT_EQ (std::get<Text> (para.children[0]).text, "see ");
 	const auto& autolink = std::get<Autolink> (para.children[1]);
@@ -757,10 +745,10 @@ TEST (markdown, uriAutolinkSchemes)
 {
 	for (const char* source : {"<mailto:foo@example.com>", "<a+b:xyz>", "<a1:xyz>"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		ASSERT_EQ (para.children.size (), 1) << source;
 		const auto& autolink = std::get<Autolink> (para.children[0]);
 		EXPECT_FALSE (autolink.isEmail) << source;
@@ -772,11 +760,11 @@ TEST (markdown, uriAutolinkSchemes)
 //------------------------------------------------------------------------
 TEST (markdown, emailAutolinks)
 {
-	auto  docPtr = parseSource ("<foo@example.com>");
+	auto docPtr = parseSource ("<foo@example.com>");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
 
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 1);
 	const auto& autolink = std::get<Autolink> (para.children[0]);
 	EXPECT_EQ (autolink.destination, "foo@example.com");
@@ -787,14 +775,14 @@ TEST (markdown, emailAutolinks)
 //------------------------------------------------------------------------
 TEST (markdown, invalidAutolinksFallThroughToText)
 {
-	for (const char* source : {"<not a link>", "<>", "<https://example.com", "<foo@bar>",
-							   "<https://a b>", "<b>", "<foo@@example.com>", "<@example.com>",
-							   "<foo@.example.com>", "<foo@example..com>"})
+	for (const char* source :
+		 {"<not a link>", "<>", "<https://example.com", "<foo@bar>", "<https://a b>", "<b>",
+		  "<foo@@example.com>", "<@example.com>", "<foo@.example.com>", "<foo@example..com>"})
 	{
-		auto  docPtr = parseSource (source);
+		auto docPtr = parseSource (source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		const auto& para = std::get<Paragraph> (doc.blocks[0]);
+		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), source) << source;
 	}
 }
@@ -802,10 +790,10 @@ TEST (markdown, invalidAutolinksFallThroughToText)
 //------------------------------------------------------------------------
 TEST (markdown, autolinkCannotSpanLines)
 {
-	auto  docPtr = parseSource ("before <https://exa\nmple.com> after");
+	auto docPtr = parseSource ("before <https://exa\nmple.com> after");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 
 	for (const auto& inlineNode : para.children)
 		EXPECT_FALSE (std::holds_alternative<Autolink> (inlineNode));
@@ -815,34 +803,14 @@ TEST (markdown, autolinkCannotSpanLines)
 //------------------------------------------------------------------------
 TEST (markdown, invalidAutolinkDoesNotPreventLaterAutolink)
 {
-	auto  docPtr = parseSource ("< <https://example.com>");
+	auto docPtr = parseSource ("< <https://example.com>");
 	ASSERT_NE (docPtr, nullptr);
 	const auto& doc = *docPtr;
-	const auto& para = std::get<Paragraph> (doc.blocks[0]);
+	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 
 	ASSERT_EQ (para.children.size (), 2);
 	EXPECT_EQ (std::get<Text> (para.children[0]).text, "< ");
 	EXPECT_TRUE (std::holds_alternative<Autolink> (para.children[1]));
-}
-
-//------------------------------------------------------------------------
-TEST (markdown, parsedAutolinkSurvivesCopyAndMove)
-{
-	auto  docPtr = parseSource ("<https://example.com>");
-	ASSERT_NE (docPtr, nullptr);
-
-	Document copy = *docPtr;
-	Document moved = std::move (copy);
-
-	const Document* documents[] = {docPtr.get (), &moved};
-	for (const Document* document : documents)
-	{
-		const auto& autolink =
-			std::get<Autolink> (std::get<Paragraph> (document->blocks[0]).children[0]);
-		EXPECT_EQ (autolink.destination, "https://example.com");
-		EXPECT_EQ (autolink.label, "https://example.com");
-		EXPECT_FALSE (autolink.isEmail);
-	}
 }
 
 //------------------------------------------------------------------------
@@ -868,41 +836,12 @@ TEST (markdown, paragraphStopsBeforeBlockConstructs)
 
 	for (const auto& testCase : cases)
 	{
-		auto  docPtr = parseSource (testCase.source);
+		auto docPtr = parseSource (testCase.source);
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
-		ASSERT_EQ (doc.blocks.size (), 2) << testCase.source;
-		EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.blocks[0])) << testCase.source;
-		EXPECT_TRUE (testCase.isSecondBlock (doc.blocks[1])) << testCase.source;
-	}
-}
-
-//------------------------------------------------------------------------
-TEST (markdown, autolinkAndNullViewSurviveCopyAndMove)
-{
-	Document doc;
-	doc.source = "auto";
-
-	Paragraph paragraph;
-	paragraph.children.push_back (Autolink {doc.source, doc.source});
-	doc.blocks.push_back (std::move (paragraph));
-
-	Paragraph nullParagraph;
-	nullParagraph.children.push_back (Text {});
-	nullParagraph.children.push_back (LineBreak {});
-	doc.blocks.push_back (std::move (nullParagraph));
-
-	Document copy = doc;
-	Document moved = std::move (copy);
-
-	for (const Document* document : {&doc, &moved})
-	{
-		const auto& autolink =
-			std::get<Autolink> (std::get<Paragraph> (document->blocks[0]).children[0]);
-		EXPECT_EQ (autolink.destination, "auto");
-		EXPECT_EQ (autolink.label, "auto");
-		EXPECT_TRUE (
-			std::get<Text> (std::get<Paragraph> (document->blocks[1]).children[0]).text.empty ());
+		ASSERT_EQ (doc.getBlocks ().size (), 2) << testCase.source;
+		EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.getBlocks ()[0])) << testCase.source;
+		EXPECT_TRUE (testCase.isSecondBlock (doc.getBlocks ()[1])) << testCase.source;
 	}
 }
 

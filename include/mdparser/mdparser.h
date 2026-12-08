@@ -207,33 +207,36 @@ struct Table
  *	All string views in the node tree point into `source`, which owns both the original input and
  *	nothing else. Copying or moving a Document rebases those views onto the new `source`.
  */
-struct Document
+class Document
 {
+public:
+	//------------------------------------------------------------------------
+	/** Parses Markdown, taking ownership of source.
+	 *
+	 *	Returns an empty pointer if parsing fails.
+	 */
+	static std::shared_ptr<const Document> create (std::string&& source);
+	//------------------------------------------------------------------------
+	/** Parses Markdown, copying source into the returned document.
+	 *
+	 *	Returns an empty pointer if parsing fails.
+	 */
+	static std::shared_ptr<const Document> create (std::string_view source);
+
+	const std::vector<Block>& getBlocks () const { return blocks; }
+
+private:
 	Document () = default;
-	Document (const Document& other);
-	Document (Document&& other) noexcept;
-	Document& operator= (const Document& other);
-	Document& operator= (Document&& other) noexcept;
+	Document (const Document& other) = delete;
+	Document (Document&& other) noexcept = delete;
+	Document& operator= (const Document& other) = delete;
+	Document& operator= (Document&& other) noexcept = delete;
 
 	/** The original Markdown source that all views in `blocks` refer to. */
 	std::string source;
 	/** The top-level block nodes of the document. */
 	std::vector<Block> blocks;
 };
-
-//------------------------------------------------------------------------
-/** Parses Markdown, taking ownership of source.
- *
- *	Returns an empty pointer if parsing fails.
- */
-std::shared_ptr<const Document> parse (std::string&& source);
-
-//------------------------------------------------------------------------
-/** Parses Markdown, copying source into the returned document.
- *
- *	Returns an empty pointer if parsing fails.
- */
-std::shared_ptr<const Document> parse (std::string_view source);
 
 //------------------------------------------------------------------------
 } // Markdown
