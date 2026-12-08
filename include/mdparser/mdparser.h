@@ -217,17 +217,9 @@ struct Table
 class Document
 {
 public:
-	//------------------------------------------------------------------------
-	/** Parses Markdown, taking ownership of source.
-	 *
-	 *	Returns an empty pointer if parsing fails.
-	 */
+	/** Parses Markdown, taking ownership of source. */
 	static std::shared_ptr<const Document> create (std::string&& source);
-	//------------------------------------------------------------------------
-	/** Parses Markdown, copying source into the returned document.
-	 *
-	 *	Returns an empty pointer if parsing fails.
-	 */
+	/** Parses Markdown, copying source into the returned document.*/
 	static std::shared_ptr<const Document> create (std::string_view source);
 
 	const std::vector<Block>& getBlocks () const { return blocks; }

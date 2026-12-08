@@ -1089,33 +1089,19 @@ void rebaseViews (std::vector<Inline>& inlines, const char* oldData, const char*
 //------------------------------------------------------------------------
 std::shared_ptr<const Document> Document::create (std::string_view source)
 {
-	try
-	{
-		return create (std::string (source));
-	}
-	catch (...)
-	{
-		return {};
-	}
+	return create (std::string (source));
 }
 
 //------------------------------------------------------------------------
 std::shared_ptr<const Document> Document::create (std::string&& source)
 {
-	try
-	{
-		auto doc = std::shared_ptr<Document> (new Document);
-		doc->source = std::move (source);
+	auto doc = std::shared_ptr<Document> (new Document);
+	doc->source = std::move (source);
 
-		auto lines = splitLines (doc->source);
-		parseBlocks (lines, doc->blocks);
+	auto lines = splitLines (doc->source);
+	parseBlocks (lines, doc->blocks);
 
-		return doc;
-	}
-	catch (...)
-	{
-		return {};
-	}
+	return doc;
 }
 
 //------------------------------------------------------------------------
