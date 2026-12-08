@@ -433,6 +433,28 @@ TEST (markdown, nestedBlockquote)
 }
 
 //------------------------------------------------------------------------
+TEST (markdown, blockquoteWithWhitespaceOnlyLine)
+{
+	auto docPtr = parseSource ("> first\n   \n> third");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& doc = *docPtr;
+
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& quote = std::get<Blockquote> (doc.getBlocks ()[0]);
+	ASSERT_EQ (quote.children.size (), 2);
+	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[0]).children), "first");
+	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[1]).children), "third");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, whitespaceOnlyLinesAreIgnored)
+{
+	auto docPtr = parseSource ("   \n\t\n");
+	ASSERT_NE (docPtr, nullptr);
+	EXPECT_TRUE (docPtr->getBlocks ().empty ());
+}
+
+//------------------------------------------------------------------------
 TEST (markdown, unorderedListMarkers)
 {
 	for (const char* source : {"- dash", "+ plus", "* star"})

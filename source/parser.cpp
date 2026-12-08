@@ -27,6 +27,15 @@ std::string_view trim (std::string_view str)
 	return str.substr (start, end - start + 1);
 }
 
+//------------------------------------------------------------------------
+bool isBlank (std::string_view line) { return trim (line).empty (); }
+
+bool isQuoteLine (std::string_view line)
+{
+	auto trimmed = trim (line);
+	return !trimmed.empty () && trimmed[0] == '>';
+}
+
 std::vector<std::string_view> splitLines (std::string_view source)
 {
 	std::vector<std::string_view> lines;
@@ -862,14 +871,14 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 	std::size_t i = 0;
 	while (i < lines.size ())
 	{
-		// Skip empty lines
-		if (lines[i].empty ())
+		auto trimmed = trim (lines[i]);
+
+		// Skip blank lines
+		if (trimmed.empty ())
 		{
 			++i;
 			continue;
 		}
-
-		auto trimmed = trim (lines[i]);
 
 		// Check for code block
 		if (auto consumed = parseCodeBlock (lines, i, blocks))
@@ -900,26 +909,27 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		}
 
 		// Check for blockquote
-		if (!trimmed.empty () && trimmed[0] == '>')
+		if (isQuoteLine (lines[i]))
 		{
 			// Collect all consecutive blockquote lines
 			std::size_t start = i;
-			while (i < lines.size () &&
-				   ((!lines[i].empty () && trim (lines[i])[0] == '>') || lines[i].empty ()))
+			while (i < lines.size ())
 			{
-				// Don't extend through empty lines after content
-				if (lines[i].empty ())
+				if (isQuoteLine (lines[i]))
 				{
-					// Check if next non-empty line is also blockquote
-					if (i + 1 < lines.size () && !lines[i + 1].empty () &&
-						trim (lines[i + 1])[0] == '>')
-					{
-						++i;
-						continue;
-					}
-					break;
+					++i;
+					continue;
 				}
-				++i;
+
+				// A blank line only continues the quote when another quote line follows.
+				if (isBlank (lines[i]) && i + 1 < lines.size () &&
+					isQuoteLine (lines[i + 1]))
+				{
+					++i;
+					continue;
+				}
+
+				break;
 			}
 
 			Blockquote bq;
