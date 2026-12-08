@@ -562,6 +562,33 @@ TEST (markdown, taskListEdgeCases)
 }
 
 //------------------------------------------------------------------------
+TEST (markdown, taskListRequiresValidMarker)
+{
+	auto docPtr = parseSource ("- [link] text\n- [] empty\n- [ ] todo\n- [x] done");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& doc = *docPtr;
+
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& list = std::get<List> (doc.getBlocks ()[0]);
+	ASSERT_EQ (list.items.size (), 4);
+
+	EXPECT_FALSE (list.items[0].isTask);
+	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[0].children[0]).children),
+			   "[link] text");
+
+	EXPECT_FALSE (list.items[1].isTask);
+	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[1].children[0]).children), "[] empty");
+
+	EXPECT_TRUE (list.items[2].isTask);
+	EXPECT_FALSE (list.items[2].checked);
+	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[2].children[0]).children), "todo");
+
+	EXPECT_TRUE (list.items[3].isTask);
+	EXPECT_TRUE (list.items[3].checked);
+	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[3].children[0]).children), "done");
+}
+
+//------------------------------------------------------------------------
 TEST (markdown, listStopsBeforeParagraph)
 {
 	auto docPtr = parseSource ("- item\nplain");

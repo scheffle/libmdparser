@@ -784,17 +784,14 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 		item.isTask = false;
 		item.checked = false;
 
-		// Check for task list item: [ ] or [x]
-		if (!content.empty () && content[0] == '[')
+		// Check for task list item: exactly "[ ]", "[x]" or "[X]" followed by content.
+		if (content.size () >= 3 && content[0] == '[' &&
+			(content[1] == ' ' || content[1] == 'x' || content[1] == 'X') &&
+			content[2] == ']')
 		{
-			std::size_t close = content.find (']');
-			if (close != std::string_view::npos && close >= 1)
-			{
-				char mark = content[1];
-				item.isTask = true;
-				item.checked = (mark == 'x' || mark == 'X');
-				content = trim (content.substr (close + 1));
-			}
+			item.isTask = true;
+			item.checked = (content[1] == 'x' || content[1] == 'X');
+			content = trim (content.substr (3));
 		}
 
 		// Parse content as inline
