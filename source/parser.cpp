@@ -45,6 +45,15 @@ constexpr std::size_t maxInlineNesting = 64;
 constexpr std::size_t maxBlockNesting = 64;
 
 //------------------------------------------------------------------------
+// Markdown syntax limits.
+constexpr std::size_t minThematicBreakLength = 3;
+constexpr std::size_t minFenceLength = 3;
+constexpr std::size_t taskMarkerLength = 3;
+constexpr int32_t maxHeadingLevel = 6;
+constexpr std::size_t minUriSchemeLength = 2;
+constexpr std::size_t maxUriSchemeLength = 32;
+
+//------------------------------------------------------------------------
 // Delimiters whose positions are indexed so repeated closer searches stay
 // logarithmic instead of rescanning the remaining input for every opener.
 constexpr std::size_t indexedCharCount = 8;
@@ -277,7 +286,7 @@ void appendText (std::vector<Inline>& result, const InlineText& text, std::size_
 bool isThematicBreak (std::string_view line)
 {
 	auto trimmed = trim (line);
-	if (trimmed.size () < 3)
+	if (trimmed.size () < minThematicBreakLength)
 		return false;
 
 	char marker = trimmed[0];
@@ -297,7 +306,7 @@ bool isThematicBreak (std::string_view line)
 		if (c == marker)
 			++count;
 	}
-	return count >= 3;
+	return count >= minThematicBreakLength;
 }
 
 //------------------------------------------------------------------------
@@ -317,7 +326,7 @@ std::optional<int32_t> isHeading (std::string_view line)
 			break;
 	}
 
-	if (level > 6)
+	if (level > maxHeadingLevel)
 		return std::nullopt;
 
 	// Must be followed by space or end
@@ -330,13 +339,13 @@ std::optional<int32_t> isHeading (std::string_view line)
 }
 
 //------------------------------------------------------------------------
-// Check if a line starts a list item
-// Returns position after the list marker, or -1 if not a list item
-int32_t findListMarker (std::string_view line)
+// Check if a line starts a list item.
+// Returns the position after the list marker, or nullopt if not a list item.
+std::optional<std::size_t> findListMarker (std::string_view line)
 {
 	auto trimmed = trim (line);
 	if (trimmed.empty ())
-		return -1;
+		return std::nullopt;
 
 	// Unordered: -, +, * followed by space
 	if ((trimmed[0] == '-' || trimmed[0] == '+' || trimmed[0] == '*') && trimmed.size () > 1 &&
@@ -353,10 +362,10 @@ int32_t findListMarker (std::string_view line)
 	if (pos > 0 && pos < trimmed.size () && (trimmed[pos] == '.' || trimmed[pos] == ')') &&
 		pos + 1 < trimmed.size () && isWhitespace (trimmed[pos + 1]))
 	{
-		return static_cast<int32_t> (pos + 2);
+		return pos + 2;
 	}
 
-	return -1;
+	return std::nullopt;
 }
 
 //------------------------------------------------------------------------
@@ -386,7 +395,7 @@ bool isAutolinkUri (std::string_view content)
 		return false;
 
 	auto scheme = content.substr (0, colon);
-	if (scheme.size () < 2 || scheme.size () > 32)
+	if (scheme.size () < minUriSchemeLength || scheme.size () > maxUriSchemeLength)
 		return false;
 	if (!std::isalpha (static_cast<unsigned char> (scheme[0])))
 		return false;
@@ -811,8 +820,7 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 									  std::vector<Block>& blocks,
 									  const std::shared_ptr<const std::string>& owner)
 {
-	int32_t firstMarker = findListMarker (lines[i]);
-	if (firstMarker < 0)
+	if (!findListMarker (lines[i]).has_value ())
 		return std::nullopt;
 
 	// Determine if ordered or unordered
@@ -848,7 +856,7 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 	std::size_t j = i;
 	while (j < lines.size ())
 	{
-		if (findListMarker (lines[j]) < 0)
+		if (!findListMarker (lines[j]).has_value ())
 			break;
 
 		// Extract content after the marker
@@ -881,7 +889,7 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 		item.checked = false;
 
 		// Check for task list item: exactly "[ ]", "[x]" or "[X]" followed by content.
-		if (content.size () >= 3 && content[0] == '[' &&
+		if (content.size () >= taskMarkerLength && content[0] == '[' &&
 			(content[1] == ' ' || content[1] == 'x' || content[1] == 'X') && content[2] == ']')
 		{
 			item.isTask = true;
@@ -909,7 +917,7 @@ std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& 
 										   const std::shared_ptr<const std::string>& owner)
 {
 	auto trimmed = trim (lines[i]);
-	if (trimmed.size () < 3)
+	if (trimmed.size () < minFenceLength)
 		return std::nullopt;
 
 	char fence = trimmed[0];
@@ -921,7 +929,7 @@ std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& 
 	while (fenceLen < trimmed.size () && trimmed[fenceLen] == fence)
 		++fenceLen;
 
-	if (fenceLen < 3)
+	if (fenceLen < minFenceLength)
 		return std::nullopt;
 
 	// Language after fence
@@ -1085,11 +1093,11 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			if (currentTrimmed[0] == '`' || currentTrimmed[0] == '~')
 			{
 				auto t = trim (current);
-				if (t.size () >= 3 && (t[0] == '`' || t[0] == '~') &&
+				if (t.size () >= minFenceLength && (t[0] == '`' || t[0] == '~') &&
 					(t[1] == t[0] || t[2] == t[0]))
 					break;
 			}
-			if (findListMarker (current) >= 0)
+			if (findListMarker (current).has_value ())
 				break;
 
 			paraLines.emplace_back (currentTrimmed);
@@ -1121,7 +1129,7 @@ std::shared_ptr<const Document> Document::create (const char* source)
 std::shared_ptr<const Document> Document::create (std::string&& source)
 {
 	auto buffer = std::make_shared<const std::string> (std::move (source));
-	auto doc = std::shared_ptr<Document> (new Document);
+	auto doc = std::make_shared<Document> ();
 	doc->source = buffer;
 
 	auto lines = splitLines (*buffer);

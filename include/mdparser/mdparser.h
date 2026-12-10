@@ -221,16 +221,18 @@ class Document
 {
 public:
 	/** Parses Markdown, taking ownership of source. */
-	static std::shared_ptr<const Document> create (std::string&& source);
+	[[nodiscard]] static std::shared_ptr<const Document> create (std::string&& source);
 	/** Parses Markdown, copying source into the returned document. */
-	static std::shared_ptr<const Document> create (std::string_view source);
+	[[nodiscard]] static std::shared_ptr<const Document> create (std::string_view source);
 	/** Parses a null-terminated string, copying it into the returned document. */
-	static std::shared_ptr<const Document> create (const char* source);
+	[[nodiscard]] static std::shared_ptr<const Document> create (const char* source);
 
-	const std::vector<Block>& getBlocks () const { return blocks; }
+	[[nodiscard]] const std::vector<Block>& getBlocks () const { return blocks; }
+
+	/** Creates an empty document. Prefer the create() factories. */
+	Document () = default;
 
 private:
-	Document () = default;
 	Document (const Document& other) = delete;
 	Document (Document&& other) noexcept = delete;
 	Document& operator= (const Document& other) = delete;

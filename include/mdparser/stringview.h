@@ -31,12 +31,12 @@ public:
 	}
 
 	/** A borrowed view of the text. See the class comment for lifetime rules. */
-	std::string_view view () const { return value; }
+	[[nodiscard]] std::string_view view () const { return value; }
 	/** A copy of the text, independent of the source buffer. */
-	std::string str () const { return std::string (value); }
+	[[nodiscard]] std::string str () const { return std::string (value); }
 
-	bool empty () const { return value.empty (); }
-	std::size_t size () const { return value.size (); }
+	[[nodiscard]] bool empty () const { return value.empty (); }
+	[[nodiscard]] std::size_t size () const { return value.size (); }
 
 	friend bool operator== (const StringView& lhs, const StringView& rhs)
 	{
