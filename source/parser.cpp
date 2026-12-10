@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -830,13 +832,12 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 	if (ordered)
 	{
 		int32_t start = 0;
-		for (char c : firstTrimmed)
-		{
-			if (std::isdigit (static_cast<unsigned char> (c)))
-				start = start * 10 + (c - '0');
-			else
-				break;
-		}
+		const auto parsed = std::from_chars (firstTrimmed.data (),
+											 firstTrimmed.data () + firstTrimmed.size (), start);
+		if (parsed.ec == std::errc::result_out_of_range)
+			start = std::numeric_limits<int32_t>::max ();
+		else if (parsed.ec != std::errc {})
+			start = 1;
 		list.start = start;
 	}
 	else
@@ -1108,6 +1109,12 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 std::shared_ptr<const Document> Document::create (std::string_view source)
 {
 	return create (std::string (source));
+}
+
+//------------------------------------------------------------------------
+std::shared_ptr<const Document> Document::create (const char* source)
+{
+	return create (std::string_view {source != nullptr ? source : ""});
 }
 
 //------------------------------------------------------------------------

@@ -222,8 +222,10 @@ class Document
 public:
 	/** Parses Markdown, taking ownership of source. */
 	static std::shared_ptr<const Document> create (std::string&& source);
-	/** Parses Markdown, copying source into the returned document.*/
+	/** Parses Markdown, copying source into the returned document. */
 	static std::shared_ptr<const Document> create (std::string_view source);
+	/** Parses a null-terminated string, copying it into the returned document. */
+	static std::shared_ptr<const Document> create (const char* source);
 
 	const std::vector<Block>& getBlocks () const { return blocks; }
 

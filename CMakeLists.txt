@@ -15,6 +15,26 @@ target_include_directories(libmdparser PUBLIC "include")
 target_compile_features(libmdparser PUBLIC cxx_std_23)
 set_target_properties(libmdparser PROPERTIES OUTPUT_NAME mdparser)
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+	target_compile_options(libmdparser PRIVATE
+		-Wall
+		-Wextra
+		-Wpedantic
+		-Wconversion
+		-Wshadow
+	)
+endif()
+
+option(LIBMDPARSER_SANITIZE "Instrument the library and tests with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+set(libmdparser_sanitize_flags)
+if(LIBMDPARSER_SANITIZE)
+	if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+		message(FATAL_ERROR "LIBMDPARSER_SANITIZE requires Clang or GCC")
+	endif()
+	set(libmdparser_sanitize_flags -fsanitize=address,undefined -fno-omit-frame-pointer)
+	target_compile_options(libmdparser PRIVATE ${libmdparser_sanitize_flags})
+endif()
+
 option(LIBMDPARSER_UNITTESTING "Enable unit testing" ON)
 if(LIBMDPARSER_UNITTESTING)
 
@@ -33,6 +53,11 @@ if(LIBMDPARSER_UNITTESTING)
             gtest_main
             libmdparser
     )
+
+	if(LIBMDPARSER_SANITIZE)
+		target_compile_options(mdparser_unittests PRIVATE ${libmdparser_sanitize_flags})
+		target_link_options(mdparser_unittests PRIVATE ${libmdparser_sanitize_flags})
+	endif()
 
 	option(LIBMDPARSER_COVERAGE "Instrument libmdparser and the unit tests for code coverage" OFF)
 	if(LIBMDPARSER_COVERAGE)

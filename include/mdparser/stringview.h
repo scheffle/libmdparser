@@ -38,6 +38,14 @@ public:
 	bool empty () const { return value.empty (); }
 	std::size_t size () const { return value.size (); }
 
+	friend bool operator== (const StringView& lhs, const StringView& rhs)
+	{
+		return lhs.value == rhs.value;
+	}
+	friend bool operator!= (const StringView& lhs, const StringView& rhs)
+	{
+		return lhs.value != rhs.value;
+	}
 	friend bool operator== (const StringView& lhs, std::string_view rhs)
 	{
 		return lhs.value == rhs;

@@ -1,5 +1,7 @@
 #include "mdparser/mdparser.h"
+#include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -1088,6 +1090,47 @@ TEST (markdown, copiedBlockOutlivesDocument)
 
 	const auto& quote = std::get<Blockquote> (saved);
 	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[0]).children), "quoted");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, createFromStringLiteral)
+{
+	auto docPtr = Markdown::Document::create ("literal text");
+	ASSERT_NE (docPtr, nullptr);
+	ASSERT_EQ (docPtr->getBlocks ().size (), 1);
+	EXPECT_EQ (textOf (std::get<Paragraph> (docPtr->getBlocks ()[0]).children), "literal text");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, orderedListStartClampsInsteadOfOverflowing)
+{
+	auto docPtr = parseSource (std::string_view {"99999999999999999999. item"});
+	ASSERT_NE (docPtr, nullptr);
+	ASSERT_EQ (docPtr->getBlocks ().size (), 1);
+
+	const auto& list = std::get<List> (docPtr->getBlocks ()[0]);
+	EXPECT_TRUE (list.ordered);
+	EXPECT_EQ (list.start, std::numeric_limits<int32_t>::max ());
+	ASSERT_EQ (list.items.size (), 1);
+	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[0].children[0]).children), "item");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, stringViewComparesToItself)
+{
+	Text first;
+	Text second;
+	{
+		auto doc = parseSource (std::string_view {"same"});
+		first = std::get<Text> (std::get<Paragraph> (doc->getBlocks ()[0]).children[0]);
+	}
+	{
+		auto doc = parseSource (std::string_view {"same"});
+		second = std::get<Text> (std::get<Paragraph> (doc->getBlocks ()[0]).children[0]);
+	}
+
+	EXPECT_EQ (first.text, second.text);
+	EXPECT_NE (first.text, StringView {});
 }
 
 //------------------------------------------------------------------------
