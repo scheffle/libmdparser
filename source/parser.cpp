@@ -86,7 +86,7 @@ std::vector<std::string_view> splitLines (std::string_view source)
 		auto line = source.substr (start, end - start);
 		if (!line.empty () && line.back () == '\r')
 			line.remove_suffix (1);
-		lines.push_back (line);
+		lines.emplace_back (line);
 
 		if (end == source.size ())
 			break;
@@ -108,7 +108,7 @@ public:
 		std::size_t offset = 0;
 		for (std::size_t i = 0; i < lines.size (); ++i)
 		{
-			starts.push_back (offset);
+			starts.emplace_back (offset);
 			offset += lines[i].size ();
 			if (i + 1 < lines.size ())
 				++offset;
@@ -123,7 +123,7 @@ public:
 			{
 				auto slot = indexSlot (line[j]);
 				if (slot < positions.size ())
-					positions[slot].push_back (starts[i] + j);
+					positions[slot].emplace_back (starts[i] + j);
 			}
 		}
 	}
@@ -192,7 +192,7 @@ public:
 	{
 		std::vector<std::string_view> result;
 		forEachFragment (start, end,
-						 [&] (std::string_view fragment) { result.push_back (fragment); });
+						 [&] (std::string_view fragment) { result.emplace_back (fragment); });
 		return result;
 	}
 
@@ -251,10 +251,10 @@ void appendText (std::vector<Inline>& result, const InlineText& text, std::size_
 	bool first = true;
 	text.forEachFragment (start, end, [&] (std::string_view fragment) {
 		if (!first)
-			result.push_back (LineBreak {});
+			result.emplace_back (LineBreak {});
 		first = false;
 		if (!fragment.empty ())
-			result.push_back (Text {fragment});
+			result.emplace_back (Text {fragment});
 	});
 }
 
@@ -473,7 +473,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 			}
 
 			flushText (ticksStart);
-			result.push_back (CodeSpan {text.fragments (contentStart, closePos)});
+			result.emplace_back (CodeSpan {text.fragments (contentStart, closePos)});
 			pos = closePos + ticks;
 			textStart = pos;
 			continue;
@@ -510,9 +510,9 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 					flushText (pos);
 					auto inner = parseInlineRange (text, innerStart, searchPos, depth + 1);
 					if (marker == '~')
-						result.push_back (Strikethrough {std::move (inner)});
+						result.emplace_back (Strikethrough {std::move (inner)});
 					else
-						result.push_back (StrongEmphasis {std::move (inner)});
+						result.emplace_back (StrongEmphasis {std::move (inner)});
 					pos = searchPos + 2;
 					textStart = pos;
 					continue;
@@ -534,7 +534,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 						continue;
 					}
 					flushText (pos);
-					result.push_back (
+					result.emplace_back (
 						Emphasis {parseInlineRange (text, innerStart, searchPos, depth + 1)});
 					pos = searchPos + 1;
 					textStart = pos;
@@ -570,7 +570,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 				if (valid)
 				{
 					flushText (pos);
-					result.push_back (Autolink {content, content, isEmail});
+					result.emplace_back (Autolink {content, content, isEmail});
 					pos = close + 1;
 					textStart = pos;
 					continue;
@@ -596,7 +596,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 					auto linkText = parseInlineRange (text, linkTextStart, closeBracket);
 					auto url = text.lineSlice (urlStart, closeParen);
 					flushText (pos);
-					result.push_back (Link {url, std::move (linkText)});
+					result.emplace_back (Link {url, std::move (linkText)});
 					pos = closeParen + 1;
 					textStart = pos;
 					continue;
@@ -623,7 +623,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 					auto alt = text.lineSlice (altStart, closeBracket);
 					auto url = text.lineSlice (urlStart, closeParen);
 					flushText (pos);
-					result.push_back (Image {url, alt});
+					result.emplace_back (Image {url, alt});
 					pos = closeParen + 1;
 					textStart = pos;
 					continue;
@@ -706,10 +706,10 @@ std::vector<std::string_view> splitTableRow (std::string_view line)
 		std::size_t end = trimmed.find ('|', start);
 		if (end == std::string_view::npos)
 		{
-			cells.push_back (trim (trimmed.substr (start)));
+			cells.emplace_back (trim (trimmed.substr (start)));
 			break;
 		}
-		cells.push_back (trim (trimmed.substr (start, end - start)));
+		cells.emplace_back (trim (trimmed.substr (start, end - start)));
 		start = end + 1;
 	}
 	return cells;
@@ -729,7 +729,7 @@ std::optional<std::size_t> parseTable (const std::vector<std::string_view>& line
 	std::vector<std::string_view> headerCells = splitTableRow (lines[i]);
 	for (auto cell : headerCells)
 	{
-		table.headers.push_back (cell);
+		table.headers.emplace_back (cell);
 	}
 
 	// Parse rows
@@ -739,12 +739,12 @@ std::optional<std::size_t> parseTable (const std::vector<std::string_view>& line
 		std::vector<std::string_view> cells = splitTableRow (lines[j]);
 		TableRow row;
 		for (auto cell : cells)
-			row.push_back (parseInline (cell));
-		table.rows.push_back (std::move (row));
+			row.emplace_back (parseInline (cell));
+		table.rows.emplace_back (std::move (row));
 		++j;
 	}
 
-	blocks.push_back (std::move (table));
+	blocks.emplace_back (std::move (table));
 	return j - i;
 }
 
@@ -769,11 +769,11 @@ std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, 
 			// Remove one leading space if present
 			if (!inner.empty () && inner[0] == ' ')
 				inner.remove_prefix (1);
-			content.push_back (inner);
+			content.emplace_back (inner);
 		}
 		else if (trimmed.empty ())
 		{
-			content.push_back ({});
+			content.emplace_back (std::string_view {});
 		}
 	}
 
@@ -870,13 +870,13 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 		// Parse content as inline
 		Paragraph para;
 		para.children = parseInline (content);
-		item.children.push_back (std::move (para));
+		item.children.emplace_back (std::move (para));
 
-		list.items.push_back (std::move (item));
+		list.items.emplace_back (std::move (item));
 		++j;
 	}
 
-	blocks.push_back (std::move (list));
+	blocks.emplace_back (std::move (list));
 	return j - i;
 }
 
@@ -917,14 +917,14 @@ std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& 
 			++j;
 			break;
 		}
-		codeLines.push_back (line);
+		codeLines.emplace_back (line);
 		++j;
 	}
 
 	CodeBlock block;
 	block.language = language;
 	block.text = std::move (codeLines);
-	blocks.push_back (std::move (block));
+	blocks.emplace_back (std::move (block));
 	return j - i;
 }
 
@@ -944,11 +944,11 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		{
 			auto trimmed = trim (line);
 			if (!trimmed.empty ())
-				paraLines.push_back (trimmed);
+				paraLines.emplace_back (trimmed);
 		}
 		para.children = parseInline (paraLines);
 		if (!para.children.empty ())
-			blocks.push_back (std::move (para));
+			blocks.emplace_back (std::move (para));
 		return;
 	}
 
@@ -980,7 +980,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			// Get content after ###
 			heading.children =
 				parseInline (trim (lines[i].substr (static_cast<std::size_t> (*level))));
-			blocks.push_back (std::move (heading));
+			blocks.emplace_back (std::move (heading));
 			++i;
 			continue;
 		}
@@ -988,7 +988,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		// Check for thematic break
 		if (isThematicBreak (lines[i]))
 		{
-			blocks.push_back (ThematicBreak {});
+			blocks.emplace_back (ThematicBreak {});
 			++i;
 			continue;
 		}
@@ -1018,7 +1018,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 
 			Blockquote bq;
 			bq.children = parseBlockquote (lines, start, i, depth);
-			blocks.push_back (std::move (bq));
+			blocks.emplace_back (std::move (bq));
 			continue;
 		}
 
@@ -1069,13 +1069,13 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			if (findListMarker (current) >= 0)
 				break;
 
-			paraLines.push_back (currentTrimmed);
+			paraLines.emplace_back (currentTrimmed);
 			++i;
 		}
 
 		para.children = parseInline (paraLines);
 		if (!para.children.empty ())
-			blocks.push_back (std::move (para));
+			blocks.emplace_back (std::move (para));
 	}
 }
 
