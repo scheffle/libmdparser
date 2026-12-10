@@ -97,6 +97,18 @@ std::vector<std::string_view> splitLines (std::string_view source)
 }
 
 //------------------------------------------------------------------------
+// Attaches shared ownership of the source buffer to a set of raw views.
+std::vector<StringView> ownAll (const std::shared_ptr<const std::string>& owner,
+								const std::vector<std::string_view>& views)
+{
+	std::vector<StringView> result;
+	result.reserve (views.size ());
+	for (auto view : views)
+		result.emplace_back (owner, view);
+	return result;
+}
+
+//------------------------------------------------------------------------
 // Presents several source-line views as one logical inline text. Line
 // boundaries are virtual '\n' characters between the line views.
 class InlineText
@@ -246,7 +258,7 @@ private:
 
 //------------------------------------------------------------------------
 void appendText (std::vector<Inline>& result, const InlineText& text, std::size_t start,
-				 std::size_t end)
+				 std::size_t end, const std::shared_ptr<const std::string>& owner)
 {
 	bool first = true;
 	text.forEachFragment (start, end, [&] (std::string_view fragment) {
@@ -254,7 +266,7 @@ void appendText (std::vector<Inline>& result, const InlineText& text, std::size_
 			result.emplace_back (LineBreak {});
 		first = false;
 		if (!fragment.empty ())
-			result.emplace_back (Text {fragment});
+			result.emplace_back (Text {StringView {owner, fragment}});
 	});
 }
 
@@ -410,6 +422,7 @@ bool isAutolinkEmail (std::string_view content)
 //------------------------------------------------------------------------
 // Parse inline text into vector<Inline>
 std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start, std::size_t end,
+									  const std::shared_ptr<const std::string>& owner,
 									  std::size_t depth = 0)
 {
 	std::vector<Inline> result;
@@ -417,7 +430,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 	// Beyond the nesting limit, keep the remaining content as literal text.
 	if (depth >= maxInlineNesting)
 	{
-		appendText (result, text, start, end);
+		appendText (result, text, start, end, owner);
 		return result;
 	}
 
@@ -425,7 +438,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 	std::size_t textStart = start;
 
 	auto flushText = [&] (std::size_t flushEnd) {
-		appendText (result, text, textStart, flushEnd);
+		appendText (result, text, textStart, flushEnd, owner);
 		textStart = flushEnd;
 	};
 
@@ -473,7 +486,8 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 			}
 
 			flushText (ticksStart);
-			result.emplace_back (CodeSpan {text.fragments (contentStart, closePos)});
+			result.emplace_back (
+				CodeSpan {ownAll (owner, text.fragments (contentStart, closePos))});
 			pos = closePos + ticks;
 			textStart = pos;
 			continue;
@@ -508,7 +522,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 				if (found)
 				{
 					flushText (pos);
-					auto inner = parseInlineRange (text, innerStart, searchPos, depth + 1);
+					auto inner = parseInlineRange (text, innerStart, searchPos, owner, depth + 1);
 					if (marker == '~')
 						result.emplace_back (Strikethrough {std::move (inner)});
 					else
@@ -534,8 +548,8 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 						continue;
 					}
 					flushText (pos);
-					result.emplace_back (
-						Emphasis {parseInlineRange (text, innerStart, searchPos, depth + 1)});
+					result.emplace_back (Emphasis {
+						parseInlineRange (text, innerStart, searchPos, owner, depth + 1)});
 					pos = searchPos + 1;
 					textStart = pos;
 					continue;
@@ -570,7 +584,8 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 				if (valid)
 				{
 					flushText (pos);
-					result.emplace_back (Autolink {content, content, isEmail});
+					result.emplace_back (Autolink {StringView {owner, content},
+												   StringView {owner, content}, isEmail});
 					pos = close + 1;
 					textStart = pos;
 					continue;
@@ -593,10 +608,10 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 				auto closeParen = findWithin (text, ')', urlStart, end);
 				if (closeParen != std::string_view::npos && text.sameLine (urlStart, closeParen))
 				{
-					auto linkText = parseInlineRange (text, linkTextStart, closeBracket);
+					auto linkText = parseInlineRange (text, linkTextStart, closeBracket, owner);
 					auto url = text.lineSlice (urlStart, closeParen);
 					flushText (pos);
-					result.emplace_back (Link {url, std::move (linkText)});
+					result.emplace_back (Link {StringView {owner, url}, std::move (linkText)});
 					pos = closeParen + 1;
 					textStart = pos;
 					continue;
@@ -623,7 +638,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 					auto alt = text.lineSlice (altStart, closeBracket);
 					auto url = text.lineSlice (urlStart, closeParen);
 					flushText (pos);
-					result.emplace_back (Image {url, alt});
+					result.emplace_back (Image {StringView {owner, url}, StringView {owner, alt}});
 					pos = closeParen + 1;
 					textStart = pos;
 					continue;
@@ -643,17 +658,19 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 }
 
 //------------------------------------------------------------------------
-std::vector<Inline> parseInline (const std::vector<std::string_view>& lines)
+std::vector<Inline> parseInline (const std::vector<std::string_view>& lines,
+								 const std::shared_ptr<const std::string>& owner)
 {
 	InlineText text (lines);
-	return parseInlineRange (text, 0, text.size ());
+	return parseInlineRange (text, 0, text.size (), owner);
 }
 
 //------------------------------------------------------------------------
-std::vector<Inline> parseInline (std::string_view line)
+std::vector<Inline> parseInline (std::string_view line,
+								 const std::shared_ptr<const std::string>& owner)
 {
 	std::vector<std::string_view> lines {line};
-	return parseInline (lines);
+	return parseInline (lines, owner);
 }
 
 //------------------------------------------------------------------------
@@ -718,7 +735,8 @@ std::vector<std::string_view> splitTableRow (std::string_view line)
 //------------------------------------------------------------------------
 // Parse table starting at line index i, returns number of lines consumed
 std::optional<std::size_t> parseTable (const std::vector<std::string_view>& lines, std::size_t i,
-									   std::vector<Block>& blocks)
+									   std::vector<Block>& blocks,
+									   const std::shared_ptr<const std::string>& owner)
 {
 	// Line i is header, line i+1 is separator, line i+2+ are rows
 	std::size_t j = i + 2;
@@ -729,7 +747,7 @@ std::optional<std::size_t> parseTable (const std::vector<std::string_view>& line
 	std::vector<std::string_view> headerCells = splitTableRow (lines[i]);
 	for (auto cell : headerCells)
 	{
-		table.headers.emplace_back (cell);
+		table.headers.emplace_back (owner, cell);
 	}
 
 	// Parse rows
@@ -739,7 +757,7 @@ std::optional<std::size_t> parseTable (const std::vector<std::string_view>& line
 		std::vector<std::string_view> cells = splitTableRow (lines[j]);
 		TableRow row;
 		for (auto cell : cells)
-			row.emplace_back (parseInline (cell));
+			row.emplace_back (parseInline (cell, owner));
 		table.rows.emplace_back (std::move (row));
 		++j;
 	}
@@ -750,12 +768,14 @@ std::optional<std::size_t> parseTable (const std::vector<std::string_view>& line
 
 //------------------------------------------------------------------------
 void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>& blocks,
-				  std::size_t depth = 0);
+				  const std::shared_ptr<const std::string>& owner, std::size_t depth = 0);
 
 //------------------------------------------------------------------------
 // Parse blockquote lines
 std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, std::size_t start,
-									std::size_t end, std::size_t depth)
+									std::size_t end,
+									const std::shared_ptr<const std::string>& owner,
+									std::size_t depth)
 {
 	// Collect blockquote content
 	std::vector<std::string_view> content;
@@ -779,14 +799,15 @@ std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, 
 
 	// Parse the content as blocks
 	std::vector<Block> blocks;
-	parseBlocks (content, blocks, depth + 1);
+	parseBlocks (content, blocks, owner, depth + 1);
 	return blocks;
 }
 
 //------------------------------------------------------------------------
 // Parse list starting at line index i
 std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines, std::size_t i,
-									  std::vector<Block>& blocks)
+									  std::vector<Block>& blocks,
+									  const std::shared_ptr<const std::string>& owner)
 {
 	int32_t firstMarker = findListMarker (lines[i]);
 	if (firstMarker < 0)
@@ -869,7 +890,7 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 
 		// Parse content as inline
 		Paragraph para;
-		para.children = parseInline (content);
+		para.children = parseInline (content, owner);
 		item.children.emplace_back (std::move (para));
 
 		list.items.emplace_back (std::move (item));
@@ -883,7 +904,8 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 //------------------------------------------------------------------------
 // Parse code block (fenced with ``` or ~~~)
 std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& lines,
-										   std::size_t i, std::vector<Block>& blocks)
+										   std::size_t i, std::vector<Block>& blocks,
+										   const std::shared_ptr<const std::string>& owner)
 {
 	auto trimmed = trim (lines[i]);
 	if (trimmed.size () < 3)
@@ -905,7 +927,7 @@ std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& 
 	auto language = trim (trimmed.substr (fenceLen));
 
 	// Collect code content
-	std::vector<std::string_view> codeLines;
+	std::vector<StringView> codeLines;
 	std::size_t j = i + 1;
 	while (j < lines.size ())
 	{
@@ -917,12 +939,12 @@ std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& 
 			++j;
 			break;
 		}
-		codeLines.emplace_back (line);
+		codeLines.emplace_back (owner, line);
 		++j;
 	}
 
 	CodeBlock block;
-	block.language = language;
+	block.language = StringView {owner, language};
 	block.text = std::move (codeLines);
 	blocks.emplace_back (std::move (block));
 	return j - i;
@@ -930,7 +952,7 @@ std::optional<std::size_t> parseCodeBlock (const std::vector<std::string_view>& 
 
 //------------------------------------------------------------------------
 void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>& blocks,
-				  std::size_t depth)
+				  const std::shared_ptr<const std::string>& owner, std::size_t depth)
 {
 	if (lines.empty ())
 		return;
@@ -946,7 +968,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			if (!trimmed.empty ())
 				paraLines.emplace_back (trimmed);
 		}
-		para.children = parseInline (paraLines);
+		para.children = parseInline (paraLines, owner);
 		if (!para.children.empty ())
 			blocks.emplace_back (std::move (para));
 		return;
@@ -966,7 +988,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		}
 
 		// Check for code block
-		if (auto consumed = parseCodeBlock (lines, i, blocks))
+		if (auto consumed = parseCodeBlock (lines, i, blocks, owner))
 		{
 			i += *consumed;
 			continue;
@@ -979,7 +1001,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			heading.level = *level;
 			// Get content after ###
 			heading.children =
-				parseInline (trim (lines[i].substr (static_cast<std::size_t> (*level))));
+				parseInline (trim (lines[i].substr (static_cast<std::size_t> (*level))), owner);
 			blocks.emplace_back (std::move (heading));
 			++i;
 			continue;
@@ -1017,7 +1039,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			}
 
 			Blockquote bq;
-			bq.children = parseBlockquote (lines, start, i, depth);
+			bq.children = parseBlockquote (lines, start, i, owner, depth);
 			blocks.emplace_back (std::move (bq));
 			continue;
 		}
@@ -1025,7 +1047,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		// Check for table
 		if (i + 1 < lines.size () && isTableRow (lines[i]) && isTableSeparator (lines[i + 1]))
 		{
-			if (auto consumed = parseTable (lines, i, blocks))
+			if (auto consumed = parseTable (lines, i, blocks, owner))
 			{
 				i += *consumed;
 				continue;
@@ -1033,7 +1055,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		}
 
 		// Check for list
-		if (auto consumed = parseList (lines, i, blocks))
+		if (auto consumed = parseList (lines, i, blocks, owner))
 		{
 			i += *consumed;
 			continue;
@@ -1073,7 +1095,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			++i;
 		}
 
-		para.children = parseInline (paraLines);
+		para.children = parseInline (paraLines, owner);
 		if (!para.children.empty ())
 			blocks.emplace_back (std::move (para));
 	}
@@ -1091,11 +1113,12 @@ std::shared_ptr<const Document> Document::create (std::string_view source)
 //------------------------------------------------------------------------
 std::shared_ptr<const Document> Document::create (std::string&& source)
 {
+	auto buffer = std::make_shared<const std::string> (std::move (source));
 	auto doc = std::shared_ptr<Document> (new Document);
-	doc->source = std::move (source);
+	doc->source = buffer;
 
-	auto lines = splitLines (doc->source);
-	parseBlocks (lines, doc->blocks);
+	auto lines = splitLines (*buffer);
+	parseBlocks (lines, doc->blocks, buffer);
 
 	return doc;
 }

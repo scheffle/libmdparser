@@ -8,6 +8,7 @@ project(libmdparser VERSION 0.5.0)
 
 add_library(libmdparser STATIC
     include/mdparser/mdparser.h
+    include/mdparser/stringview.h
     source/parser.cpp
 )
 target_include_directories(libmdparser PUBLIC "include")

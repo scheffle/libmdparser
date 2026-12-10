@@ -18,21 +18,22 @@ std::string textOf (const std::vector<Inline>& inlines)
 	for (const auto& inlineNode : inlines)
 	{
 		if (const auto* text = std::get_if<Text> (&inlineNode))
-			result += text->text;
+			result += text->text.view ();
 		else if (std::holds_alternative<LineBreak> (inlineNode))
 			result += '\n';
 	}
 	return result;
 }
 
-std::string joinViews (const std::vector<std::string_view>& views, std::string_view separator = {})
+template<typename Container>
+std::string joinViews (const Container& views, std::string_view separator = {})
 {
 	std::string result;
 	for (std::size_t i = 0; i < views.size (); ++i)
 	{
 		if (i > 0)
 			result += separator;
-		result += views[i];
+		result += views[i].view ();
 	}
 	return result;
 }
@@ -955,6 +956,138 @@ TEST (markdown, paragraphStopsBeforeBlockConstructs)
 		EXPECT_TRUE (std::holds_alternative<Paragraph> (doc.getBlocks ()[0])) << testCase.source;
 		EXPECT_TRUE (testCase.isSecondBlock (doc.getBlocks ()[1])) << testCase.source;
 	}
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedTextOutlivesDocument)
+{
+	Text saved;
+	{
+		auto doc = parseSource (std::string_view {"hello world"});
+		const auto& para = std::get<Paragraph> (doc->getBlocks ()[0]);
+		saved = std::get<Text> (para.children[0]);
+	}
+
+	EXPECT_EQ (saved.text, "hello world");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedNestedInlineOutlivesDocument)
+{
+	Emphasis saved;
+	{
+		auto doc = parseSource (std::string_view {"*one two*"});
+		const auto& para = std::get<Paragraph> (doc->getBlocks ()[0]);
+		saved = std::get<Emphasis> (para.children[0]);
+	}
+
+	EXPECT_EQ (textOf (saved.children), "one two");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedCodeSpanOutlivesDocument)
+{
+	CodeSpan saved;
+	{
+		auto doc = parseSource (std::string_view {"`a\nb`"});
+		const auto& para = std::get<Paragraph> (doc->getBlocks ()[0]);
+		saved = std::get<CodeSpan> (para.children[0]);
+	}
+
+	ASSERT_EQ (saved.text.size (), 2);
+	EXPECT_EQ (saved.text[0], "a");
+	EXPECT_EQ (saved.text[1], "b");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedLinkOutlivesDocument)
+{
+	Link saved;
+	{
+		auto doc = parseSource (std::string_view {"[text](url)"});
+		const auto& para = std::get<Paragraph> (doc->getBlocks ()[0]);
+		saved = std::get<Link> (para.children[0]);
+	}
+
+	EXPECT_EQ (saved.destination, "url");
+	EXPECT_EQ (textOf (saved.children), "text");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedImageOutlivesDocument)
+{
+	Image saved;
+	{
+		auto doc = parseSource (std::string_view {"![alt](src)"});
+		const auto& para = std::get<Paragraph> (doc->getBlocks ()[0]);
+		saved = std::get<Image> (para.children[0]);
+	}
+
+	EXPECT_EQ (saved.source, "src");
+	EXPECT_EQ (saved.altText, "alt");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedAutolinkOutlivesDocument)
+{
+	Autolink saved;
+	{
+		auto doc = parseSource (std::string_view {"<https://example.com>"});
+		const auto& para = std::get<Paragraph> (doc->getBlocks ()[0]);
+		saved = std::get<Autolink> (para.children[0]);
+	}
+
+	EXPECT_EQ (saved.destination, "https://example.com");
+	EXPECT_EQ (saved.label, "https://example.com");
+	EXPECT_FALSE (saved.isEmail);
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedCodeBlockOutlivesDocument)
+{
+	CodeBlock saved;
+	{
+		auto doc = parseSource (std::string_view {"```cpp\nint x;\n```"});
+		saved = std::get<CodeBlock> (doc->getBlocks ()[0]);
+	}
+
+	EXPECT_EQ (saved.language, "cpp");
+	ASSERT_EQ (saved.text.size (), 1);
+	EXPECT_EQ (saved.text[0], "int x;");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedTableRowOutlivesDocument)
+{
+	std::vector<StringView> headers;
+	TableRow row;
+	{
+		auto doc = parseSource (std::string_view {"| a | b |\n|---|---|\n| c | d |"});
+		const auto& table = std::get<Table> (doc->getBlocks ()[0]);
+		headers = table.headers;
+		ASSERT_EQ (table.rows.size (), 1);
+		row = table.rows[0];
+	}
+
+	ASSERT_EQ (headers.size (), 2);
+	EXPECT_EQ (headers[0], "a");
+	EXPECT_EQ (headers[1], "b");
+	ASSERT_EQ (row.size (), 2);
+	EXPECT_EQ (textOf (row[0]), "c");
+	EXPECT_EQ (textOf (row[1]), "d");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, copiedBlockOutlivesDocument)
+{
+	Block saved;
+	{
+		auto doc = parseSource (std::string_view {"> quoted"});
+		saved = doc->getBlocks ()[0];
+	}
+
+	const auto& quote = std::get<Blockquote> (saved);
+	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[0]).children), "quoted");
 }
 
 //------------------------------------------------------------------------

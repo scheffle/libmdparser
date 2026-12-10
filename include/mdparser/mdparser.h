@@ -1,5 +1,7 @@
 #pragma once
 
+#include "stringview.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -48,8 +50,8 @@ using Block = std::variant<Paragraph, Heading, CodeBlock, Blockquote, ThematicBr
 /** A run of literal text. */
 struct Text
 {
-	/** The text. It is a view into the owning Document's source. */
-	std::string_view text;
+	/** The text. It keeps the owning Document's source alive. */
+	StringView text;
 };
 
 //------------------------------------------------------------------------
@@ -58,7 +60,7 @@ struct CodeSpan
 {
 	/** The content without the backticks, split into one fragment per source line. Single-line
 		spans therefore have exactly one fragment. */
-	std::vector<std::string_view> text;
+	std::vector<StringView> text;
 };
 
 //------------------------------------------------------------------------
@@ -93,7 +95,7 @@ struct LineBreak
 struct Link
 {
 	/** The link destination, as written between the parentheses. */
-	std::string_view destination;
+	StringView destination;
 	/** The parsed link text. */
 	std::vector<Inline> children;
 };
@@ -103,9 +105,9 @@ struct Link
 struct Image
 {
 	/** The image source, as written between the parentheses. */
-	std::string_view source;
+	StringView source;
 	/** The alternative text, as written between the brackets. */
-	std::string_view altText;
+	StringView altText;
 };
 
 //------------------------------------------------------------------------
@@ -118,9 +120,9 @@ struct Image
 struct Autolink
 {
 	/** The raw text between the angle brackets. */
-	std::string_view destination;
+	StringView destination;
 	/** The text to display, equal to `destination`. */
-	std::string_view label;
+	StringView label;
 	/** True for email autolinks, false for URI autolinks. */
 	bool isEmail {false};
 };
@@ -149,10 +151,10 @@ struct Paragraph
 struct CodeBlock
 {
 	/** The trimmed info string following the opening fence, for example a language name. */
-	std::string_view language;
+	StringView language;
 	/** The code content without the fences, split into one fragment per source line. Empty lines
 		are preserved as empty fragments. */
-	std::vector<std::string_view> text;
+	std::vector<StringView> text;
 };
 
 //------------------------------------------------------------------------
@@ -203,7 +205,7 @@ using TableRow = std::vector<TableCell>;
 struct Table
 {
 	/** The parsed header cell texts. */
-	std::vector<std::string_view> headers;
+	std::vector<StringView> headers;
 	/** The body rows, each holding one entry per cell. */
 	std::vector<TableRow> rows;
 };
@@ -211,8 +213,9 @@ struct Table
 //------------------------------------------------------------------------
 /** A parsed Markdown document.
  *
- *	All string views in the node tree point into `source`, which owns both the original input and
- *	nothing else. Copying or moving a Document rebases those views onto the new `source`.
+ *	All string views in the node tree share ownership of `source`. Copying a node therefore keeps
+ *	the source buffer alive, so a copied node remains valid after the Document is destroyed. A raw
+ *	`std::string_view` obtained from a node is still borrowed and must not outlive that node.
  */
 class Document
 {
@@ -232,7 +235,7 @@ private:
 	Document& operator= (Document&& other) noexcept = delete;
 
 	/** The original Markdown source that all views in `blocks` refer to. */
-	std::string source;
+	std::shared_ptr<const std::string> source;
 	/** The top-level block nodes of the document. */
 	std::vector<Block> blocks;
 };
