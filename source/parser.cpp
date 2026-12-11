@@ -4,6 +4,7 @@
 #include <cctype>
 #include <charconv>
 #include <limits>
+#include <list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -32,6 +33,24 @@ std::string_view trim (std::string_view str)
 
 //------------------------------------------------------------------------
 bool isBlank (std::string_view line) { return trim (line).empty (); }
+
+// Number of leading whitespace characters, used as an indentation column.
+std::size_t leadingIndent (std::string_view line)
+{
+	std::size_t indent = 0;
+	while (indent < line.size () && isWhitespace (line[indent]))
+		++indent;
+	return indent;
+}
+
+// Remove up to `columns` leading whitespace characters.
+std::string_view stripIndent (std::string_view line, std::size_t columns)
+{
+	std::size_t removed = 0;
+	while (removed < line.size () && removed < columns && isWhitespace (line[removed]))
+		++removed;
+	return line.substr (removed);
+}
 
 bool isQuoteLine (std::string_view line)
 {
@@ -369,6 +388,25 @@ std::optional<std::size_t> findListMarker (std::string_view line)
 }
 
 //------------------------------------------------------------------------
+// True when a line starts a block-level construct, and therefore cannot be a
+// lazy paragraph continuation.
+bool startsBlock (std::string_view line)
+{
+	auto trimmed = trim (line);
+	if (trimmed.empty ())
+		return false;
+
+	if (isHeading (line).has_value () || isThematicBreak (line) || isQuoteLine (line))
+		return true;
+
+	if ((trimmed[0] == '`' || trimmed[0] == '~') && trimmed.size () >= minFenceLength &&
+		(trimmed[1] == trimmed[0] || trimmed[2] == trimmed[0]))
+		return true;
+
+	return findListMarker (line).has_value ();
+}
+
+//------------------------------------------------------------------------
 std::size_t findWithin (const InlineText& text, char c, std::size_t start, std::size_t end)
 {
 	auto found = text.find (c, start);
@@ -431,25 +469,251 @@ bool isAutolinkEmail (std::string_view content)
 }
 
 //------------------------------------------------------------------------
+struct InlineToken
+{
+	Inline node;
+	std::string_view run;
+	std::shared_ptr<const std::string> owner;
+	std::size_t count = 0;
+	std::size_t depth = 0;
+	char marker = 0;
+	bool isDelimiter = false;
+	bool canOpen = false;
+	bool canClose = false;
+};
+
+InlineToken makeNodeToken (Inline node, std::size_t depth = 0)
+{
+	InlineToken token;
+	token.node = std::move (node);
+	token.depth = depth;
+	return token;
+}
+
+InlineToken makeDelimiterToken (char marker, std::string_view run,
+								std::shared_ptr<const std::string> owner, bool canOpen,
+								bool canClose)
+{
+	InlineToken token;
+	token.isDelimiter = true;
+	token.marker = marker;
+	token.run = run;
+	token.owner = std::move (owner);
+	token.count = run.size ();
+	token.canOpen = canOpen;
+	token.canClose = canClose;
+	return token;
+}
+
+bool isFlankingWhitespace (char c) { return std::isspace (static_cast<unsigned char> (c)) != 0; }
+
+bool isFlankingPunctuation (char c) { return std::ispunct (static_cast<unsigned char> (c)) != 0; }
+
+//------------------------------------------------------------------------
+void appendTextTokens (std::list<InlineToken>& tokens, const InlineText& text, std::size_t start,
+					   std::size_t end, const std::shared_ptr<const std::string>& owner)
+{
+	bool first = true;
+	text.forEachFragment (start, end, [&] (std::string_view fragment) {
+		if (!first)
+			tokens.emplace_back (makeNodeToken (LineBreak {}));
+		first = false;
+		if (!fragment.empty ())
+			tokens.emplace_back (makeNodeToken (Text {StringView {owner, fragment}}));
+	});
+}
+
+//------------------------------------------------------------------------
+using TokenIterator = std::list<InlineToken>::iterator;
+
+bool exceedsDepth (TokenIterator opener, TokenIterator closer)
+{
+	std::size_t depth = 0;
+	for (auto it = std::next (opener); it != closer; ++it)
+		depth = std::max (depth, it->depth);
+	return depth + 1 > maxInlineNesting;
+}
+
+std::optional<std::size_t> findOpener (const std::vector<TokenIterator>& openers,
+									   TokenIterator closer)
+{
+	for (std::size_t n = openers.size (); n > 0; --n)
+	{
+		auto opener = openers[n - 1];
+		if (opener->marker != closer->marker || opener->count == 0)
+			continue;
+
+		if (closer->marker == '~')
+		{
+			if (opener->count < 2 || closer->count < 2)
+				continue;
+		}
+		else
+		{
+			// CommonMark rule of 3: both-sided delimiters cannot match when the sum of
+			// their run lengths is a multiple of three, unless both are.
+			const bool oddMatch = (opener->canClose || closer->canOpen) &&
+								  (opener->count + closer->count) % 3 == 0 &&
+								  (opener->count % 3 != 0 || closer->count % 3 != 0);
+			if (oddMatch)
+				continue;
+		}
+
+		if (exceedsDepth (opener, closer))
+			continue;
+
+		return n - 1;
+	}
+	return std::nullopt;
+}
+
+//------------------------------------------------------------------------
+struct Children
+{
+	std::vector<Inline> nodes;
+	std::size_t depth = 0;
+};
+
+Children collectChildren (TokenIterator opener, TokenIterator closer,
+						  std::list<InlineToken>& tokens)
+{
+	Children children;
+	auto it = std::next (opener);
+	while (it != closer)
+	{
+		children.depth = std::max (children.depth, it->depth);
+		if (it->isDelimiter)
+		{
+			if (it->count > 0)
+			{
+				children.nodes.emplace_back (
+					Text {StringView {it->owner, it->run.substr (0, it->count)}});
+			}
+		}
+		else
+		{
+			children.nodes.emplace_back (std::move (it->node));
+		}
+		it = tokens.erase (it);
+	}
+	return children;
+}
+
+void processEmphasis (std::list<InlineToken>& tokens)
+{
+	std::vector<TokenIterator> openers;
+	auto it = tokens.begin ();
+	while (it != tokens.end ())
+	{
+		if (!it->isDelimiter)
+		{
+			++it;
+			continue;
+		}
+
+		bool erased = false;
+		while (it->canClose && it->count > 0)
+		{
+			auto openerIndex = findOpener (openers, it);
+			if (!openerIndex)
+				break;
+
+			auto opener = openers[*openerIndex];
+			openers.resize (*openerIndex);
+
+			const bool useTwo = opener->count >= 2 && it->count >= 2;
+			if (it->marker == '~' && !useTwo)
+				break;
+			const std::size_t use = useTwo ? 2 : 1;
+
+			Children children = collectChildren (opener, it, tokens);
+			const std::size_t nodeDepth = children.depth + 1;
+
+			Inline node;
+			if (it->marker == '~')
+				node = Strikethrough {std::move (children.nodes)};
+			else if (useTwo)
+				node = StrongEmphasis {std::move (children.nodes)};
+			else
+				node = Emphasis {std::move (children.nodes)};
+
+			tokens.insert (it, makeNodeToken (std::move (node), nodeDepth));
+
+			opener->count -= use;
+			it->count -= use;
+
+			if (opener->count == 0)
+			{
+				tokens.erase (opener);
+			}
+			else if (it->marker != '~' || opener->count >= 2)
+			{
+				openers.push_back (opener);
+			}
+
+			if (it->count == 0)
+			{
+				auto next = std::next (it);
+				tokens.erase (it);
+				it = next;
+				erased = true;
+				break;
+			}
+		}
+
+		if (erased)
+			continue;
+
+		if (it->canOpen && it->count > 0 && (it->marker != '~' || it->count >= 2))
+			openers.push_back (it);
+		++it;
+	}
+}
+
+//------------------------------------------------------------------------
+std::vector<Inline> resolveEmphasis (std::list<InlineToken>& tokens)
+{
+	processEmphasis (tokens);
+
+	std::vector<Inline> result;
+	for (auto& token : tokens)
+	{
+		if (token.isDelimiter)
+		{
+			if (token.count > 0)
+			{
+				result.emplace_back (
+					Text {StringView {token.owner, token.run.substr (0, token.count)}});
+			}
+		}
+		else
+		{
+			result.emplace_back (std::move (token.node));
+		}
+	}
+	return result;
+}
+
+//------------------------------------------------------------------------
 // Parse inline text into vector<Inline>
 std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start, std::size_t end,
 									  const std::shared_ptr<const std::string>& owner,
 									  std::size_t depth = 0)
 {
-	std::vector<Inline> result;
-
 	// Beyond the nesting limit, keep the remaining content as literal text.
 	if (depth >= maxInlineNesting)
 	{
+		std::vector<Inline> result;
 		appendText (result, text, start, end, owner);
 		return result;
 	}
 
+	std::list<InlineToken> tokens;
 	std::size_t pos = start;
 	std::size_t textStart = start;
 
 	auto flushText = [&] (std::size_t flushEnd) {
-		appendText (result, text, textStart, flushEnd, owner);
+		appendTextTokens (tokens, text, textStart, flushEnd, owner);
 		textStart = flushEnd;
 	};
 
@@ -497,78 +761,49 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 			}
 
 			flushText (ticksStart);
-			result.emplace_back (
-				CodeSpan {ownAll (owner, text.fragments (contentStart, closePos))});
+			tokens.emplace_back (makeNodeToken (
+				CodeSpan {ownAll (owner, text.fragments (contentStart, closePos))}));
 			pos = closePos + ticks;
 			textStart = pos;
 			continue;
 		}
 
-		// Emphasis markers
+		// Emphasis delimiter runs
 		if (text[pos] == '*' || text[pos] == '_' || text[pos] == '~')
 		{
-			char marker = text[pos];
-			bool isDouble = (pos + 1 < end && text[pos + 1] == marker);
+			const auto runStart = pos;
+			const char marker = text[pos];
+			while (pos < end && text[pos] == marker)
+				++pos;
 
-			if (isDouble)
+			flushText (runStart);
+
+			const bool atStart = runStart == start;
+			const bool atEnd = pos == end;
+			const char before = atStart ? '\n' : text[runStart - 1];
+			const char after = atEnd ? '\n' : text[pos];
+
+			const bool beforeWhitespace = atStart || isFlankingWhitespace (before);
+			const bool afterWhitespace = atEnd || isFlankingWhitespace (after);
+			const bool beforePunctuation = !atStart && isFlankingPunctuation (before);
+			const bool afterPunctuation = !atEnd && isFlankingPunctuation (after);
+
+			const bool leftFlanking =
+				!afterWhitespace && (!afterPunctuation || beforeWhitespace || beforePunctuation);
+			const bool rightFlanking =
+				!beforeWhitespace && (!beforePunctuation || afterWhitespace || afterPunctuation);
+
+			bool canOpen = leftFlanking;
+			bool canClose = rightFlanking;
+			if (marker == '_')
 			{
-				// Strong emphasis or strikethrough
-				auto innerStart = pos + 2;
-				auto searchPos = innerStart;
-				bool found = false;
-				while (true)
-				{
-					auto candidate = findWithin (text, marker, searchPos, end);
-					if (candidate == std::string_view::npos || candidate + 1 >= end)
-						break;
-					if (text[candidate + 1] == marker)
-					{
-						searchPos = candidate;
-						found = true;
-						break;
-					}
-					searchPos = candidate + 1;
-				}
-
-				if (found)
-				{
-					flushText (pos);
-					auto inner = parseInlineRange (text, innerStart, searchPos, owner, depth + 1);
-					if (marker == '~')
-						result.emplace_back (Strikethrough {std::move (inner)});
-					else
-						result.emplace_back (StrongEmphasis {std::move (inner)});
-					pos = searchPos + 2;
-					textStart = pos;
-					continue;
-				}
+				canOpen = leftFlanking && (!rightFlanking || beforePunctuation);
+				canClose = rightFlanking && (!leftFlanking || afterPunctuation);
 			}
 
-			// Single emphasis
-			{
-				auto innerStart = pos + 1;
-				auto searchPos = findWithin (text, marker, pos + 2, end);
-				bool found = searchPos != std::string_view::npos;
-
-				if (found)
-				{
-					if (marker == '~')
-					{
-						// Single tilde is just text
-						++pos;
-						continue;
-					}
-					flushText (pos);
-					result.emplace_back (Emphasis {
-						parseInlineRange (text, innerStart, searchPos, owner, depth + 1)});
-					pos = searchPos + 1;
-					textStart = pos;
-					continue;
-				}
-			}
-
-			// Not emphasis, treat as text
-			++pos;
+			tokens.emplace_back (makeDelimiterToken (
+				marker, text.lineSlice (runStart, pos), owner, canOpen, canClose));
+			textStart = pos;
 			continue;
 		}
 
@@ -595,8 +830,9 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 				if (valid)
 				{
 					flushText (pos);
-					result.emplace_back (Autolink {StringView {owner, content},
-												   StringView {owner, content}, isEmail});
+					tokens.emplace_back (makeNodeToken (Autolink {StringView {owner, content},
+																  StringView {owner, content},
+																  isEmail}));
 					pos = close + 1;
 					textStart = pos;
 					continue;
@@ -619,10 +855,12 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 				auto closeParen = findWithin (text, ')', urlStart, end);
 				if (closeParen != std::string_view::npos && text.sameLine (urlStart, closeParen))
 				{
-					auto linkText = parseInlineRange (text, linkTextStart, closeBracket, owner);
+					auto linkText =
+						parseInlineRange (text, linkTextStart, closeBracket, owner, depth + 1);
 					auto url = text.lineSlice (urlStart, closeParen);
 					flushText (pos);
-					result.emplace_back (Link {StringView {owner, url}, std::move (linkText)});
+					tokens.emplace_back (
+						makeNodeToken (Link {StringView {owner, url}, std::move (linkText)}));
 					pos = closeParen + 1;
 					textStart = pos;
 					continue;
@@ -649,7 +887,8 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 					auto alt = text.lineSlice (altStart, closeBracket);
 					auto url = text.lineSlice (urlStart, closeParen);
 					flushText (pos);
-					result.emplace_back (Image {StringView {owner, url}, StringView {owner, alt}});
+					tokens.emplace_back (makeNodeToken (
+						Image {StringView {owner, url}, StringView {owner, alt}}));
 					pos = closeParen + 1;
 					textStart = pos;
 					continue;
@@ -665,7 +904,7 @@ std::vector<Inline> parseInlineRange (const InlineText& text, std::size_t start,
 	}
 
 	flushText (end);
-	return result;
+	return resolveEmphasis (tokens);
 }
 
 //------------------------------------------------------------------------
@@ -806,6 +1045,12 @@ std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, 
 		{
 			content.emplace_back (std::string_view {});
 		}
+		else
+		{
+			// Lazy continuation: the line belongs to the quote's paragraph even
+			// though it does not carry a '>' marker.
+			content.emplace_back (trimmed);
+		}
 	}
 
 	// Parse the content as blocks
@@ -818,7 +1063,8 @@ std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, 
 // Parse list starting at line index i
 std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines, std::size_t i,
 									  std::vector<Block>& blocks,
-									  const std::shared_ptr<const std::string>& owner)
+									  const std::shared_ptr<const std::string>& owner,
+									  std::size_t depth)
 {
 	if (!findListMarker (lines[i]).has_value ())
 		return std::nullopt;
@@ -859,12 +1105,14 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 		if (!findListMarker (lines[j]).has_value ())
 			break;
 
-		// Extract content after the marker
-		auto trimmed = trim (lines[j]);
+		const auto raw = lines[j];
+		const std::size_t markerIndent = leadingIndent (raw);
+		const auto trimmed = trim (raw);
+
 		std::size_t contentStart = 0;
 		if (!ordered)
 		{
-			// Skip marker and space
+			// Skip marker and one following space.
 			if (trimmed.size () >= 2)
 				contentStart = 2;
 		}
@@ -882,6 +1130,7 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 				++contentStart;
 		}
 
+		const std::size_t contentIndent = markerIndent + contentStart;
 		auto content = trimmed.substr (contentStart);
 
 		ListItem item;
@@ -897,13 +1146,53 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 			content = trim (content.substr (3));
 		}
 
-		// Parse content as inline
-		Paragraph para;
-		para.children = parseInline (content, owner);
-		item.children.emplace_back (std::move (para));
+		// Collect the item's own line and any indented continuation lines. A line that
+		// is indented to the item's content column belongs to this item; less indented
+		// lines end it.
+		std::vector<std::string_view> itemLines;
+		itemLines.emplace_back (content);
 
+		std::size_t next = j + 1;
+		while (next < lines.size ())
+		{
+			auto continuation = lines[next];
+			if (isBlank (continuation))
+			{
+				// Keep blank lines only when the item content resumes after them.
+				std::size_t lookahead = next;
+				while (lookahead < lines.size () && isBlank (lines[lookahead]))
+					++lookahead;
+
+				if (lookahead < lines.size () &&
+					leadingIndent (lines[lookahead]) >= contentIndent)
+				{
+					while (next < lookahead)
+					{
+						itemLines.emplace_back (std::string_view {});
+						++next;
+					}
+					continue;
+				}
+				break;
+			}
+
+			const std::size_t continuationIndent = leadingIndent (continuation);
+
+			// A marker at or before this item's marker starts a sibling item.
+			if (findListMarker (continuation).has_value () && continuationIndent <= markerIndent)
+				break;
+
+			// Lines that are not indented into the item are not continuations.
+			if (continuationIndent < contentIndent)
+				break;
+
+			itemLines.emplace_back (stripIndent (continuation, contentIndent));
+			++next;
+		}
+
+		parseBlocks (itemLines, item.children, owner, depth + 1);
 		list.items.emplace_back (std::move (item));
-		++j;
+		j = next;
 	}
 
 	blocks.emplace_back (std::move (list));
@@ -1044,6 +1333,14 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 					continue;
 				}
 
+				// Lazy continuation: an unmarked line continues the quote's open
+				// paragraph as long as it does not start a new block.
+				if (!isBlank (lines[i]) && !startsBlock (lines[i]))
+				{
+					++i;
+					continue;
+				}
+
 				break;
 			}
 
@@ -1064,7 +1361,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		}
 
 		// Check for list
-		if (auto consumed = parseList (lines, i, blocks, owner))
+		if (auto consumed = parseList (lines, i, blocks, owner, depth))
 		{
 			i += *consumed;
 			continue;
@@ -1084,20 +1381,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 				break;
 
 			// Stop at block-level constructs
-			if (isHeading (current).has_value ())
-				break;
-			if (isThematicBreak (current))
-				break;
-			if (!currentTrimmed.empty () && currentTrimmed[0] == '>')
-				break;
-			if (currentTrimmed[0] == '`' || currentTrimmed[0] == '~')
-			{
-				auto t = trim (current);
-				if (t.size () >= minFenceLength && (t[0] == '`' || t[0] == '~') &&
-					(t[1] == t[0] || t[2] == t[0]))
-					break;
-			}
-			if (findListMarker (current).has_value ())
+			if (startsBlock (current))
 				break;
 
 			paraLines.emplace_back (currentTrimmed);

@@ -1,4 +1,5 @@
 #include "mdparser/mdparser.h"
+#include <algorithm>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
@@ -472,6 +473,32 @@ TEST (markdown, blockquoteWithWhitespaceOnlyLine)
 }
 
 //------------------------------------------------------------------------
+TEST (markdown, blockquoteLazyContinuation)
+{
+	auto docPtr = parseSource ("> quoted\nlazy continuation");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& doc = *docPtr;
+
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& quote = std::get<Blockquote> (doc.getBlocks ()[0]);
+	ASSERT_EQ (quote.children.size (), 1);
+	EXPECT_EQ (textOf (std::get<Paragraph> (quote.children[0]).children),
+			   "quoted\nlazy continuation");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, blockquoteLazyContinuationStopsAtBlock)
+{
+	auto docPtr = parseSource ("> quoted\n# heading");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& doc = *docPtr;
+
+	ASSERT_EQ (doc.getBlocks ().size (), 2);
+	ASSERT_TRUE (std::holds_alternative<Blockquote> (doc.getBlocks ()[0]));
+	EXPECT_TRUE (std::holds_alternative<Heading> (doc.getBlocks ()[1]));
+}
+
+//------------------------------------------------------------------------
 TEST (markdown, whitespaceOnlyLinesAreIgnored)
 {
 	auto docPtr = parseSource ("   \n\t\n");
@@ -535,6 +562,55 @@ TEST (markdown, unorderedListMarkers)
 		EXPECT_EQ (list.start, 1);
 		ASSERT_EQ (list.items.size (), 1);
 	}
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, listContinuationLinesBelongToItem)
+{
+	auto docPtr = parseSource ("- item\n  continued\n    more");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& doc = *docPtr;
+
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& list = std::get<List> (doc.getBlocks ()[0]);
+	ASSERT_EQ (list.items.size (), 1);
+	ASSERT_EQ (list.items[0].children.size (), 1);
+	const auto& para = std::get<Paragraph> (list.items[0].children[0]);
+	EXPECT_EQ (textOf (para.children), "item\ncontinued\nmore");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, listBlankLineKeepsIndentedParagraph)
+{
+	auto docPtr = parseSource ("- item\n\n  second paragraph");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& doc = *docPtr;
+
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& list = std::get<List> (doc.getBlocks ()[0]);
+	ASSERT_EQ (list.items.size (), 1);
+	ASSERT_EQ (list.items[0].children.size (), 2);
+	EXPECT_EQ (textOf (std::get<Paragraph> (list.items[0].children[1]).children),
+			   "second paragraph");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, nestedListBecomesChildOfItem)
+{
+	auto docPtr = parseSource ("- parent\n  - child");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& doc = *docPtr;
+
+	ASSERT_EQ (doc.getBlocks ().size (), 1);
+	const auto& list = std::get<List> (doc.getBlocks ()[0]);
+	ASSERT_EQ (list.items.size (), 1);
+	const auto& item = list.items[0];
+	ASSERT_EQ (item.children.size (), 2);
+	EXPECT_TRUE (std::holds_alternative<Paragraph> (item.children[0]));
+	ASSERT_TRUE (std::holds_alternative<List> (item.children[1]));
+	const auto& nested = std::get<List> (item.children[1]);
+	ASSERT_EQ (nested.items.size (), 1);
+	EXPECT_EQ (textOf (std::get<Paragraph> (nested.items[0].children[0]).children), "child");
 }
 
 //------------------------------------------------------------------------
@@ -735,12 +811,14 @@ TEST (markdown, inlineEmphasisEdgeCases)
 	}
 
 	{
+		// CommonMark: the leftover leading '*' is literal text.
 		auto docPtr = parseSource ("**x*");
 		ASSERT_NE (docPtr, nullptr);
 		const auto& doc = *docPtr;
 		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
-		EXPECT_FALSE (para.children.empty ());
-		EXPECT_TRUE (std::holds_alternative<Emphasis> (para.children[0]));
+		ASSERT_EQ (para.children.size (), 2);
+		EXPECT_EQ (std::get<Text> (para.children[0]).text, "*");
+		EXPECT_TRUE (std::holds_alternative<Emphasis> (para.children[1]));
 	}
 
 	{
@@ -758,6 +836,46 @@ TEST (markdown, inlineEmphasisEdgeCases)
 		const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 		EXPECT_EQ (textOf (para.children), "*");
 	}
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, emphasisDelimiterRuns)
+{
+	{
+		// An outer single run wraps a nested strong run.
+		auto docPtr = parseSource ("*foo **bar** baz*");
+		ASSERT_NE (docPtr, nullptr);
+		const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+		ASSERT_EQ (para.children.size (), 1);
+		const auto& outer = std::get<Emphasis> (para.children[0]);
+		ASSERT_EQ (outer.children.size (), 3);
+		EXPECT_EQ (std::get<Text> (outer.children[0]).text, "foo ");
+		EXPECT_TRUE (std::holds_alternative<StrongEmphasis> (outer.children[1]));
+		EXPECT_EQ (std::get<Text> (outer.children[2]).text, " baz");
+	}
+
+	{
+		// Three markers become emphasis wrapping strong.
+		auto docPtr = parseSource ("***strong em***");
+		ASSERT_NE (docPtr, nullptr);
+		const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+		ASSERT_EQ (para.children.size (), 1);
+		const auto& outer = std::get<Emphasis> (para.children[0]);
+		ASSERT_EQ (outer.children.size (), 1);
+		EXPECT_TRUE (std::holds_alternative<StrongEmphasis> (outer.children[0]));
+	}
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, intrawordUnderscoresStayLiteral)
+{
+	auto docPtr = parseSource ("foo_bar_baz");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	EXPECT_EQ (textOf (para.children), "foo_bar_baz");
+	EXPECT_TRUE (std::all_of (para.children.begin (), para.children.end (),
+							  [] (const Inline& node)
+							  { return std::holds_alternative<Text> (node); }));
 }
 
 //------------------------------------------------------------------------
