@@ -472,7 +472,7 @@ bool startsBlock (std::string_view line)
 		return true;
 
 	if ((trimmed[0] == '`' || trimmed[0] == '~') && trimmed.size () >= minFenceLength &&
-		(trimmed[1] == trimmed[0] || trimmed[2] == trimmed[0]))
+		trimmed[1] == trimmed[0] && trimmed[2] == trimmed[0])
 		return true;
 
 	return findListMarker (line).has_value ();
@@ -1449,6 +1449,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		// Collect consecutive non-empty, non-block lines into a paragraph
 		Paragraph para;
 		std::vector<std::string_view> paraLines;
+		bool firstLine = true;
 		while (i < lines.size ())
 		{
 			auto current = lines[i];
@@ -1458,11 +1459,13 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			if (currentTrimmed.empty ())
 				break;
 
-			// Stop at block-level constructs
-			if (startsBlock (current))
+			// The first line always belongs to this paragraph: all block starts were
+			// handled above, so refusing to consume it would make no progress.
+			if (!firstLine && startsBlock (current))
 				break;
 
 			paraLines.emplace_back (trimStart (current));
+			firstLine = false;
 			++i;
 		}
 

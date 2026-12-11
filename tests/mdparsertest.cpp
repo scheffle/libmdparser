@@ -938,6 +938,26 @@ TEST (markdown, inlineEmphasisEdgeCases)
 }
 
 //------------------------------------------------------------------------
+TEST (markdown, strikethroughAtLineStart)
+{
+	auto docPtr = parseSource ("~~strike~~");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	ASSERT_EQ (para.children.size (), 1);
+	EXPECT_TRUE (std::holds_alternative<Strikethrough> (para.children[0]));
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, doubleTildeTextIsNotAFence)
+{
+	auto docPtr = parseSource ("~~not a fence~~");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	ASSERT_EQ (para.children.size (), 1);
+	EXPECT_TRUE (std::holds_alternative<Strikethrough> (para.children[0]));
+}
+
+//------------------------------------------------------------------------
 TEST (markdown, emphasisDelimiterRuns)
 {
 	{
