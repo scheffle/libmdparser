@@ -32,6 +32,17 @@ std::string_view trim (std::string_view str)
 }
 
 //------------------------------------------------------------------------
+// Remove leading whitespace but keep the line ending as written, so hard-break markers can be
+// detected while parsing inline content.
+std::string_view trimStart (std::string_view str)
+{
+	auto start = str.find_first_not_of (" \t\n\r");
+	if (start == std::string_view::npos)
+		return {};
+	return str.substr (start);
+}
+
+//------------------------------------------------------------------------
 bool isBlank (std::string_view line) { return trim (line).empty (); }
 
 // Number of leading whitespace characters, used as an indentation column.
@@ -200,6 +211,12 @@ public:
 		return lineIndex (start) == lineIndex (end);
 	}
 
+	// True when `pos` is the end of a source line or the end of the whole text.
+	bool isLineEnd (std::size_t pos) const
+	{
+		return pos >= totalSize || (*this)[pos] == '\n';
+	}
+
 	std::string_view lineSlice (std::size_t start, std::size_t end) const
 	{
 		auto line = lineIndex (start);
@@ -226,7 +243,8 @@ public:
 				localEnd = lines[line].size ();
 			if (localEnd < localStart)
 				localEnd = localStart;
-			callback (lines[line].substr (localStart, localEnd - localStart));
+			const bool followedByBreak = line < endLine;
+			callback (lines[line].substr (localStart, localEnd - localStart), followedByBreak);
 		}
 	}
 
@@ -234,7 +252,7 @@ public:
 	{
 		std::vector<std::string_view> result;
 		forEachFragment (start, end,
-						 [&] (std::string_view fragment) { result.emplace_back (fragment); });
+						 [&] (std::string_view fragment, bool) { result.emplace_back (fragment); });
 		return result;
 	}
 
@@ -287,16 +305,70 @@ private:
 };
 
 //------------------------------------------------------------------------
+struct LineEnding
+{
+	std::string_view text;
+	bool isHard = false;
+};
+
+// Strip trailing whitespace and recognize the hard-break markers that precede a source line
+// ending. A fragment that ends in the middle of a line is left untouched.
+LineEnding splitLineEnding (std::string_view fragment, bool followedByBreak, bool atLineEnd)
+{
+	if (!atLineEnd)
+		return {fragment, false};
+
+	// Two or more trailing spaces are a hard break.
+	std::size_t trailingSpaces = 0;
+	while (trailingSpaces < fragment.size () &&
+		   fragment[fragment.size () - 1 - trailingSpaces] == ' ')
+	{
+		++trailingSpaces;
+	}
+
+	bool isHard = followedByBreak && trailingSpaces >= 2;
+
+	auto text = fragment;
+	while (!text.empty () && (text.back () == ' ' || text.back () == '\t'))
+		text.remove_suffix (1);
+
+	// A single trailing backslash is a hard break. An even run of backslashes is a literal
+	// backslash followed by an escaped one.
+	if (followedByBreak && !isHard && !text.empty () && text.back () == '\\')
+	{
+		std::size_t backslashes = 0;
+		while (backslashes < text.size () &&
+			   text[text.size () - 1 - backslashes] == '\\')
+		{
+			++backslashes;
+		}
+		if (backslashes % 2 == 1)
+		{
+			text.remove_suffix (1);
+			isHard = true;
+		}
+	}
+
+	return {text, isHard};
+}
+
+//------------------------------------------------------------------------
 void appendText (std::vector<Inline>& result, const InlineText& text, std::size_t start,
 				 std::size_t end, const std::shared_ptr<const std::string>& owner)
 {
-	bool first = true;
-	text.forEachFragment (start, end, [&] (std::string_view fragment) {
-		if (!first)
-			result.emplace_back (LineBreak {});
-		first = false;
-		if (!fragment.empty ())
-			result.emplace_back (Text {StringView {owner, fragment}});
+	const bool rangeEndsAtLineEnd = text.isLineEnd (end);
+	text.forEachFragment (start, end, [&] (std::string_view fragment, bool followedByBreak) {
+		auto ending = splitLineEnding (fragment, followedByBreak,
+									   followedByBreak || rangeEndsAtLineEnd);
+		if (!ending.text.empty ())
+			result.emplace_back (Text {StringView {owner, ending.text}});
+		if (followedByBreak)
+		{
+			if (ending.isHard)
+				result.emplace_back (HardBreak {});
+			else
+				result.emplace_back (SoftBreak {});
+		}
 	});
 }
 
@@ -513,13 +585,19 @@ bool isFlankingPunctuation (char c) { return std::ispunct (static_cast<unsigned 
 void appendTextTokens (std::list<InlineToken>& tokens, const InlineText& text, std::size_t start,
 					   std::size_t end, const std::shared_ptr<const std::string>& owner)
 {
-	bool first = true;
-	text.forEachFragment (start, end, [&] (std::string_view fragment) {
-		if (!first)
-			tokens.emplace_back (makeNodeToken (LineBreak {}));
-		first = false;
-		if (!fragment.empty ())
-			tokens.emplace_back (makeNodeToken (Text {StringView {owner, fragment}}));
+	const bool rangeEndsAtLineEnd = text.isLineEnd (end);
+	text.forEachFragment (start, end, [&] (std::string_view fragment, bool followedByBreak) {
+		auto ending = splitLineEnding (fragment, followedByBreak,
+									   followedByBreak || rangeEndsAtLineEnd);
+		if (!ending.text.empty ())
+			tokens.emplace_back (makeNodeToken (Text {StringView {owner, ending.text}}));
+		if (followedByBreak)
+		{
+			if (ending.isHard)
+				tokens.emplace_back (makeNodeToken (HardBreak {}));
+			else
+				tokens.emplace_back (makeNodeToken (SoftBreak {}));
+		}
 	});
 }
 
@@ -1035,7 +1113,8 @@ std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, 
 		auto trimmed = trim (line);
 		if (!trimmed.empty () && trimmed[0] == '>')
 		{
-			auto inner = trimmed.substr (1);
+			auto inner = trimStart (line);
+			inner.remove_prefix (1);
 			// Remove one leading space if present
 			if (!inner.empty () && inner[0] == ' ')
 				inner.remove_prefix (1);
@@ -1049,7 +1128,7 @@ std::vector<Block> parseBlockquote (const std::vector<std::string_view>& lines, 
 		{
 			// Lazy continuation: the line belongs to the quote's paragraph even
 			// though it does not carry a '>' marker.
-			content.emplace_back (trimmed);
+			content.emplace_back (trimStart (line));
 		}
 	}
 
@@ -1131,7 +1210,7 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 		}
 
 		const std::size_t contentIndent = markerIndent + contentStart;
-		auto content = trimmed.substr (contentStart);
+		auto content = raw.substr (markerIndent + contentStart);
 
 		ListItem item;
 		item.isTask = false;
@@ -1143,7 +1222,7 @@ std::optional<std::size_t> parseList (const std::vector<std::string_view>& lines
 		{
 			item.isTask = true;
 			item.checked = (content[1] == 'x' || content[1] == 'X');
-			content = trim (content.substr (3));
+			content = trimStart (content.substr (3));
 		}
 
 		// Collect the item's own line and any indented continuation lines. A line that
@@ -1262,9 +1341,8 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 		std::vector<std::string_view> paraLines;
 		for (auto line : lines)
 		{
-			auto trimmed = trim (line);
-			if (!trimmed.empty ())
-				paraLines.emplace_back (trimmed);
+			if (!isBlank (line))
+				paraLines.emplace_back (trimStart (line));
 		}
 		para.children = parseInline (paraLines, owner);
 		if (!para.children.empty ())
@@ -1384,7 +1462,7 @@ void parseBlocks (const std::vector<std::string_view>& lines, std::vector<Block>
 			if (startsBlock (current))
 				break;
 
-			paraLines.emplace_back (currentTrimmed);
+			paraLines.emplace_back (trimStart (current));
 			++i;
 		}
 

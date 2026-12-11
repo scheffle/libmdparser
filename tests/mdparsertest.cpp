@@ -22,7 +22,8 @@ std::string textOf (const std::vector<Inline>& inlines)
 	{
 		if (const auto* text = std::get_if<Text> (&inlineNode))
 			result += text->text.view ();
-		else if (std::holds_alternative<LineBreak> (inlineNode))
+		else if (std::holds_alternative<SoftBreak> (inlineNode) ||
+				 std::holds_alternative<HardBreak> (inlineNode))
 			result += '\n';
 	}
 	return result;
@@ -101,7 +102,7 @@ TEST (markdown, multipleLines)
 	const auto& para = std::get<Paragraph> (doc.getBlocks ()[0]);
 	ASSERT_EQ (para.children.size (), 3);
 	EXPECT_EQ (std::get<Text> (para.children[0]).text, "Line 1");
-	EXPECT_TRUE (std::holds_alternative<LineBreak> (para.children[1]));
+	EXPECT_TRUE (std::holds_alternative<SoftBreak> (para.children[1]));
 	EXPECT_EQ (std::get<Text> (para.children[2]).text, "Line 2");
 }
 
@@ -117,8 +118,106 @@ TEST (markdown, multilineEmphasisSpansAfterLineBreak)
 	const auto& emphasis = std::get<Emphasis> (para.children[1]);
 	ASSERT_EQ (emphasis.children.size (), 3);
 	EXPECT_EQ (std::get<Text> (emphasis.children[0]).text, "em");
-	EXPECT_TRUE (std::holds_alternative<LineBreak> (emphasis.children[1]));
+	EXPECT_TRUE (std::holds_alternative<SoftBreak> (emphasis.children[1]));
 	EXPECT_EQ (std::get<Text> (emphasis.children[2]).text, "continued");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, hardBreakFromTrailingSpaces)
+{
+	auto docPtr = parseSource ("hard  \nbreak");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	ASSERT_EQ (para.children.size (), 3);
+	EXPECT_EQ (std::get<Text> (para.children[0]).text, "hard");
+	EXPECT_TRUE (std::holds_alternative<HardBreak> (para.children[1]));
+	EXPECT_EQ (std::get<Text> (para.children[2]).text, "break");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, hardBreakFromTrailingBackslash)
+{
+	auto docPtr = parseSource ("hard\\\nbreak");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	ASSERT_EQ (para.children.size (), 3);
+	EXPECT_EQ (std::get<Text> (para.children[0]).text, "hard");
+	EXPECT_TRUE (std::holds_alternative<HardBreak> (para.children[1]));
+	EXPECT_EQ (std::get<Text> (para.children[2]).text, "break");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, escapedBackslashIsNotAHardBreak)
+{
+	auto docPtr = parseSource ("literal\\\\\nnext");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	ASSERT_EQ (para.children.size (), 3);
+	EXPECT_EQ (std::get<Text> (para.children[0]).text, "literal\\\\");
+	EXPECT_TRUE (std::holds_alternative<SoftBreak> (para.children[1]));
+	EXPECT_EQ (std::get<Text> (para.children[2]).text, "next");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, singleTrailingSpaceIsSoftBreakAndRemoved)
+{
+	auto docPtr = parseSource ("soft \nnext");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	ASSERT_EQ (para.children.size (), 3);
+	EXPECT_EQ (std::get<Text> (para.children[0]).text, "soft");
+	EXPECT_TRUE (std::holds_alternative<SoftBreak> (para.children[1]));
+	EXPECT_EQ (std::get<Text> (para.children[2]).text, "next");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, trailingWhitespaceAtParagraphEndIsRemoved)
+{
+	auto docPtr = parseSource ("text  ");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	ASSERT_EQ (para.children.size (), 1);
+	EXPECT_EQ (std::get<Text> (para.children[0]).text, "text");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, hardBreakInsideEmphasis)
+{
+	auto docPtr = parseSource ("*em  \ncontinued*");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& para = std::get<Paragraph> (docPtr->getBlocks ()[0]);
+	ASSERT_EQ (para.children.size (), 1);
+	const auto& emphasis = std::get<Emphasis> (para.children[0]);
+	ASSERT_EQ (emphasis.children.size (), 3);
+	EXPECT_EQ (std::get<Text> (emphasis.children[0]).text, "em");
+	EXPECT_TRUE (std::holds_alternative<HardBreak> (emphasis.children[1]));
+	EXPECT_EQ (std::get<Text> (emphasis.children[2]).text, "continued");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, hardBreakInsideBlockquote)
+{
+	auto docPtr = parseSource ("> quoted  \n> next");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& quote = std::get<Blockquote> (docPtr->getBlocks ()[0]);
+	const auto& para = std::get<Paragraph> (quote.children[0]);
+	ASSERT_EQ (para.children.size (), 3);
+	EXPECT_EQ (std::get<Text> (para.children[0]).text, "quoted");
+	EXPECT_TRUE (std::holds_alternative<HardBreak> (para.children[1]));
+	EXPECT_EQ (std::get<Text> (para.children[2]).text, "next");
+}
+
+//------------------------------------------------------------------------
+TEST (markdown, hardBreakInsideListItem)
+{
+	auto docPtr = parseSource ("- item  \n  next");
+	ASSERT_NE (docPtr, nullptr);
+	const auto& list = std::get<List> (docPtr->getBlocks ()[0]);
+	const auto& para = std::get<Paragraph> (list.items[0].children[0]);
+	ASSERT_EQ (para.children.size (), 3);
+	EXPECT_EQ (std::get<Text> (para.children[0]).text, "item");
+	EXPECT_TRUE (std::holds_alternative<HardBreak> (para.children[1]));
+	EXPECT_EQ (std::get<Text> (para.children[2]).text, "next");
 }
 
 //------------------------------------------------------------------------

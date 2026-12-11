@@ -19,7 +19,8 @@ struct CodeSpan;
 struct Emphasis;
 struct StrongEmphasis;
 struct Strikethrough;
-struct LineBreak;
+struct SoftBreak;
+struct HardBreak;
 struct Link;
 struct Image;
 struct Autolink;
@@ -36,8 +37,8 @@ struct Table;
 /** An inline node. Inline nodes form the content of paragraphs, headings, table cells and
  *	similar containers.
  */
-using Inline = std::variant<Text, CodeSpan, Emphasis, StrongEmphasis, Strikethrough, LineBreak,
-							Link, Image, Autolink>;
+using Inline = std::variant<Text, CodeSpan, Emphasis, StrongEmphasis, Strikethrough, SoftBreak,
+							HardBreak, Link, Image, Autolink>;
 
 //------------------------------------------------------------------------
 /** A block node. Blocks are the top-level elements of a document. */
@@ -85,8 +86,22 @@ struct Strikethrough
 };
 
 //------------------------------------------------------------------------
-/** A line break between two source lines of the same inline container. */
-struct LineBreak
+/** A soft line break between two source lines of the same inline container.
+ *
+ *	It represents a regular line ending. A renderer typically treats it as a space, while plain
+ *	text output usually preserves it as a newline.
+ */
+struct SoftBreak
+{
+};
+
+//------------------------------------------------------------------------
+/** A hard line break between two source lines of the same inline container.
+ *
+ *	A hard break comes from two or more trailing spaces or a trailing backslash on the preceding
+ *	source line. A renderer typically emits an explicit line break such as `<br>`.
+ */
+struct HardBreak
 {
 };
 
